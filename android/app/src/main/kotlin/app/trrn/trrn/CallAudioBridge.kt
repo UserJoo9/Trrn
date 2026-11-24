@@ -57,7 +57,13 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     stop()
                     result.success(null)
                 }
-                "enableCompanion" -> enableCompanion(call.argument<String>("method") ?: "") { result.success(it) }
+                "enableCompanion" -> {
+                    // The user service can connect more than once; reply only once.
+                    val replied = java.util.concurrent.atomic.AtomicBoolean(false)
+                    enableCompanion(call.argument<String>("method") ?: "") {
+                        if (replied.compareAndSet(false, true)) result.success(it)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -159,11 +165,20 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
      */
     private fun enableCompanion(method: String, done: (Boolean) -> Unit) {
         if (TrrnInCallService.bound) return done(true)
-        val command = arrayOf("cmd", "telecom", "add-or-remove-call-companion-app", context.packageName, "1")
+        if (context.checkSelfPermission("android.permission.MANAGE_ONGOING_CALLS") == PackageManager.PERMISSION_GRANTED) {
+            return done(true)
+        }
+        // Telecom binds an in-call service that shows no UI when its app holds
+        // the MANAGE_ONGOING_CALLS app-op; shell (Shizuku) and root may grant it.
+        val command = arrayOf(
+            "sh", "-c",
+            "appops set ${context.packageName} MANAGE_ONGOING_CALLS allow && " +
+                "cmd telecom add-or-remove-call-companion-app ${context.packageName} 1",
+        )
         when (method) {
             "root" -> {
                 val ok = try {
-                    Runtime.getRuntime().exec(arrayOf("su", "-c", command.joinToString(" "))).waitFor() == 0
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", command[2])).waitFor() == 0
                 } catch (e: Exception) {
                     false
                 }
@@ -177,7 +192,11 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     .debuggable(false)
                     .version(1)
                 val connection = object : ServiceConnection {
+                    private var handled = false
+
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                        if (handled) return
+                        handled = true
                         val ok = try {
                             ICallAudioHelper.Stub.asInterface(binder).run(command) == 0
                         } catch (e: Exception) {
