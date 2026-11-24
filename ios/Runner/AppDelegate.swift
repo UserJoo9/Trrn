@@ -916,8 +916,10 @@ struct GlassTabBar: View {
       .padding(.horizontal, 8)
       .frame(width: geo.size.width, height: geo.size.height)
       .contentShape(Rectangle())
-      .gesture(
-        DragGesture(minimumDistance: 6)
+      // High priority so a horizontal drag wins over the tab buttons (a tap
+      // still selects a tab), like the iOS 26 tab bar.
+      .highPriorityGesture(
+        DragGesture(minimumDistance: 4, coordinateSpace: .local)
           .onChanged { value in
             dragX = min(max(value.location.x - 8, itemWidth / 2), inner - itemWidth / 2)
           }
