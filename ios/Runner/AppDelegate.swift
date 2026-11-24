@@ -115,7 +115,9 @@ final class VoiceEngine {
       guard let self else { return result(nil) }
       switch call.method {
       case "start":
+        print("[TrrnVoice] start requested")
         self.wanted = true
+        self.retries = 0
         self.startIfReady()
       case "stop":
         self.wanted = false
@@ -137,22 +139,33 @@ final class VoiceEngine {
     try? session.setPreferredIOBufferDuration(0.02)
   }
 
+  private var played = 0
+  private var captured = 0
+
   func sessionActivated() {
+    print("[TrrnVoice] CallKit audio session activated")
     sessionActive = true
     startIfReady()
   }
 
   func sessionDeactivated() {
+    print("[TrrnVoice] CallKit audio session deactivated")
     sessionActive = false
     stopEngine()
   }
 
+  private var configObserver: NSObjectProtocol?
+
   private func startIfReady() {
     guard wanted, engine == nil else { return }
+    print("[TrrnVoice] starting engine, CallKit session active=\(sessionActive)")
     if !sessionActive {
       // No CallKit call (should not happen during a call): activate it ourselves.
       VoiceEngine.configureSession()
-      do { try AVAudioSession.sharedInstance().setActive(true) } catch { return }
+      do { try AVAudioSession.sharedInstance().setActive(true) } catch {
+        print("[TrrnVoice] could not activate the audio session: \(error)")
+        return
+      }
     }
     let engine = AVAudioEngine()
     let input = engine.inputNode
@@ -162,21 +175,64 @@ final class VoiceEngine {
     engine.connect(player, to: engine.mainMixerNode, format: playFormat)
 
     let inputFormat = input.outputFormat(forBus: 0)
+    // While CallKit is still switching routes the hardware can report an empty
+    // format; installing a tap with it crashes, so wait and try again.
+    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+      print("[TrrnVoice] input not ready (\(inputFormat)), retrying")
+      retryLater()
+      return
+    }
     converter = AVAudioConverter(from: inputFormat, to: micFormat)
     input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputFormat.sampleRate / 50), format: inputFormat) { [weak self] buffer, _ in
       self?.capture(buffer)
+    }
+    // A route or format change (CallKit moving audio to the earpiece, a
+    // headset) stops the engine; build it again.
+    configObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+    ) { [weak self] _ in
+      print("[TrrnVoice] engine configuration changed, restarting")
+      self?.stopEngine()
+      self?.retryLater()
     }
     do {
       try engine.start()
       player.play()
       self.engine = engine
       self.player = player
+      print("[TrrnVoice] engine running=\(engine.isRunning), input \(inputFormat), output \(engine.outputNode.outputFormat(forBus: 0))")
+      if !engine.isRunning {
+        stopEngine()
+        retryLater()
+      }
     } catch {
+      print("[TrrnVoice] engine start failed: \(error)")
       input.removeTap(onBus: 0)
+      if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+      configObserver = nil
+      retryLater()
+    }
+  }
+
+  private func restart() {
+    stopEngine()
+    retryLater()
+  }
+
+  private var retries = 0
+
+  /// Starts the engine again shortly (at most 20 tries per start request).
+  private func retryLater() {
+    guard wanted, retries < 20 else { return }
+    retries += 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+      self?.startIfReady()
     }
   }
 
   private func stopEngine() {
+    if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    configObserver = nil
     guard let engine else { return }
     engine.inputNode.removeTap(onBus: 0)
     player?.stop()
@@ -206,6 +262,8 @@ final class VoiceEngine {
     }
     guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
     pending.append(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
+    captured += 1
+    if captured % 250 == 0 { print("[TrrnVoice] mic buffers: \(captured)") }
     while pending.count >= VoiceEngine.frameBytes {
       let frame = pending.prefix(VoiceEngine.frameBytes)
       pending.removeFirst(VoiceEngine.frameBytes)
@@ -217,7 +275,16 @@ final class VoiceEngine {
   }
 
   private func play(_ data: Data) {
-    guard let player, engine != nil else { return }
+    played += 1
+    if played % 250 == 0 {
+      print("[TrrnVoice] downlink frames received: \(played), running=\(engine?.isRunning ?? false), playing=\(player?.isPlaying ?? false), queued=\(queued), mic=\(captured)")
+    }
+    guard let player, let engine else { return }
+    if !engine.isRunning {
+      // Stopped underneath us (interruption, route change): start again.
+      restart()
+      return
+    }
     // Keep latency low: if the network delivered a burst, drop the excess.
     if queued > 8 { return }
     let count = data.count / 2

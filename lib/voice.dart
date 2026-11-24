@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Call audio on the phone the user carries: plays the other person's voice
@@ -24,6 +25,7 @@ class Voice {
 
   Future<void> start() async {
     if (_running) return;
+    debugPrint('[TrrnVoice] Dart start');
     _running = true;
     try {
       await _channel.invokeMethod('start');

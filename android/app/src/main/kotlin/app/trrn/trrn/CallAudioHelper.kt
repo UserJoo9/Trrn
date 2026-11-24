@@ -4,9 +4,7 @@ import android.annotation.SuppressLint
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
-import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
@@ -23,14 +21,12 @@ import kotlin.system.exitProcess
  * The part of call audio that needs more than a normal app may do. It runs
  * in a separate process as the shell user (through Shizuku) or as root, never
  * in the app process:
- *  - records the call downlink (the other person's voice) with
- *    MediaRecorder.AudioSource.VOICE_DOWNLINK, which shell and root may use;
- *  - turns the loudspeaker on or off for the call, so the "economy" uplink
- *    (the iPhone's voice played by the app) reaches the phone's microphone.
+ * it records the call downlink (the other person's voice) with
+ * MediaRecorder.AudioSource.VOICE_DOWNLINK, which shell and root may use.
  *
  * It talks to the app over a localhost socket:
  *  app <- helper: 16 kHz mono PCM16 frames, 640 bytes each (20 ms);
- *  app -> helper: one command byte, 'S' speaker on, 's' speaker off, 'Q' quit.
+ *  app -> helper: 'Q' to quit.
  */
 object CallAudioCapture {
     const val SAMPLE_RATE = 16000
@@ -82,13 +78,12 @@ object CallAudioCapture {
         var socket: Socket? = null
         try {
             val context = PrivilegedContext(systemContext())
-            val audio = audioManager(context)
             socket = Socket(InetAddress.getLoopbackAddress(), port)
             socket.tcpNoDelay = true
             val out: OutputStream = socket.getOutputStream()
             out.write((token + "\n").toByteArray())
             out.flush()
-            listenForCommands(DataInputStream(socket.getInputStream()), audio)
+            listenForCommands(DataInputStream(socket.getInputStream()))
 
             val format = AudioFormat.Builder()
                 .setSampleRate(SAMPLE_RATE)
@@ -104,6 +99,7 @@ object CallAudioCapture {
             record.startRecording()
             Log.i(TAG, "capturing call downlink, state=${record.recordingState}")
             val frame = ByteArray(FRAME_BYTES)
+            var sent = 0
             while (running) {
                 var read = 0
                 while (read < FRAME_BYTES && running) {
@@ -111,7 +107,10 @@ object CallAudioCapture {
                     if (n <= 0) break
                     read += n
                 }
-                if (read == FRAME_BYTES) out.write(frame)
+                if (read == FRAME_BYTES) {
+                    out.write(frame)
+                    if (++sent % 250 == 0) Log.i(TAG, "sent $sent frames, peak ${peak(frame)}")
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "call audio stopped: $e")
@@ -123,46 +122,29 @@ object CallAudioCapture {
         }
     }
 
-    private fun audioManager(context: Context): AudioManager {
-        val constructor = AudioManager::class.java.getDeclaredConstructor(Context::class.java)
-        constructor.isAccessible = true
-        return constructor.newInstance(context)
+    private fun peak(frame: ByteArray): Int {
+        var max = 0
+        for (i in 0 until frame.size / 2) {
+            val v = (frame[2 * i].toInt() and 0xff) or (frame[2 * i + 1].toInt() shl 8)
+            max = maxOf(max, kotlin.math.abs(v.toShort().toInt()))
+        }
+        return max
     }
 
-    private fun listenForCommands(input: DataInputStream, audio: AudioManager) {
+    private fun listenForCommands(input: DataInputStream) {
         Thread({
             try {
                 while (running) {
-                    when (input.read()) {
-                        -1, 'Q'.code -> { running = false; return@Thread }
-                        'S'.code -> setSpeaker(audio, true)
-                        's'.code -> setSpeaker(audio, false)
+                    val c = input.read()
+                    if (c == -1 || c == 'Q'.code) {
+                        running = false
+                        return@Thread
                     }
                 }
             } catch (_: Exception) {
                 running = false
             }
         }, "trrn-call-audio-commands").start()
-    }
-
-    /** Loudspeaker for the ongoing call (shell and root hold MODIFY_PHONE_STATE / MODIFY_AUDIO_ROUTING). */
-    @Suppress("DEPRECATION")
-    private fun setSpeaker(audio: AudioManager, on: Boolean) {
-        try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                if (on) {
-                    audio.availableCommunicationDevices
-                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                        ?.let { audio.setCommunicationDevice(it) }
-                } else {
-                    audio.clearCommunicationDevice()
-                }
-            }
-            audio.isSpeakerphoneOn = on
-            Log.i(TAG, "speaker $on -> ${audio.isSpeakerphoneOn}")
-        } catch (e: Exception) {
-            Log.w(TAG, "speaker failed: $e")
-        }
     }
 
     /** Entry point when started as root: `su -c "CLASSPATH=<apk> app_process / app.trrn.trrn.CallAudioMain <port> <token>"`. */

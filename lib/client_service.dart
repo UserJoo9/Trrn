@@ -60,9 +60,12 @@ class ClientService extends ChangeNotifier {
   bool audioRoot = false;
   bool audioStreaming = false;
 
+  /// Whether the SIM phone can put this phone's voice into the call.
+  bool audioUplink = false;
+
   late final Voice _voice = Voice(
     onMic: (frame) {
-      if (!audioStreaming || call != CallState.active) return;
+      if (!audioStreaming || !audioUplink || call != CallState.active) return;
       final out = Uint8List(frame.length + 1)
         ..[0] = TrrnProtocol.audioUplink
         ..setRange(1, frame.length + 1, frame);
@@ -233,6 +236,7 @@ class ClientService extends ChangeNotifier {
         audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
         audioRoot = msg['root'] == true;
         audioStreaming = msg['streaming'] == true;
+        audioUplink = msg['uplink'] == true;
         _syncVoice();
       case TrrnProtocol.sims:
         sims = [

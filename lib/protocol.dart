@@ -39,7 +39,7 @@ class TrrnProtocol {
   // {threadId, address, before, list: [{id, threadId, address, body, ts, outgoing, status, subId}]}
   static const String thread = 'thread';
   static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
-  // {method: none|shizuku|root|board, shizuku, root, streaming}
+  // {method: none|shizuku|root|board, shizuku, root, streaming, uplink}
   static const String audio = 'audio';
 
   // Binary WebSocket frames carry call audio: one type byte, then 16 kHz

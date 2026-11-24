@@ -211,18 +211,9 @@ class HostService extends ChangeNotifier {
 
     ws.listen(
       (frame) async {
-        if (frame is List<int>) {
-          // The other phone's microphone, during a call.
-          if (authed &&
-              frame.isNotEmpty &&
-              frame[0] == TrrnProtocol.audioUplink) {
-            _audio.invokeMethod(
-              'play',
-              Uint8List.sublistView(Uint8List.fromList(frame), 1),
-            );
-          }
-          return;
-        }
+        // Binary frames would be the other phone's microphone; there is no
+        // way to put it into the call without the ESP32 board yet.
+        if (frame is List<int>) return;
         final msg = TrrnProtocol.decode(frame);
         if (msg == null) return;
         if (!authed) {
@@ -567,10 +558,7 @@ class HostService extends ChangeNotifier {
     if (want && !audioStreaming) {
       try {
         final ok =
-            await _audio.invokeMethod<bool>('start', {
-              'method': audioMethod,
-              'speaker': true,
-            }) ??
+            await _audio.invokeMethod<bool>('start', {'method': audioMethod}) ??
             false;
         audioStreaming = ok;
         _log(
@@ -619,6 +607,8 @@ class HostService extends ChangeNotifier {
         'shizuku': shizukuState,
         'root': rootAvailable,
         'streaming': audioStreaming,
+        // This phone cannot carry the other phone's voice into the call yet.
+        'uplink': false,
       }),
     );
   }

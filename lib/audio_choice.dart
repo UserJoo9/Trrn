@@ -9,24 +9,30 @@ class AudioChoice {
 
   static const all = [
     AudioChoice('none', 'بدون صوت', Icons.volume_off_outlined),
-    AudioChoice('shizuku', 'Shizuku (من غير روت)', Icons.bolt_outlined),
-    AudioChoice('root', 'روت', Icons.admin_panel_settings_outlined),
-    AudioChoice('board', 'بوردة ESP32', Icons.memory_outlined),
+    AudioChoice('shizuku', 'Shizuku: صوت اللي بيكلمك بس', Icons.bolt_outlined),
+    AudioChoice(
+      'root',
+      'روت: صوت اللي بيكلمك بس',
+      Icons.admin_panel_settings_outlined,
+    ),
+    AudioChoice('board', 'بوردة ESP32: الاتجاهين', Icons.memory_outlined),
   ];
 
   /// What the choice needs or does, given the SIM phone's state.
   static String status(String value, String shizuku, bool root) =>
       switch (value) {
-        'none' => 'صوت المكالمة يفضل على تليفون الخط',
+        'none' => 'صوت المكالمة كله يفضل على تليفون الخط',
         'shizuku' => switch (shizuku) {
-          'ready' => 'جاهز. صوت اللي بيكلمك بيروح للتليفون التاني، وصوتك بيطلع من سبيكر تليفون الخط',
+          'ready' => 'جاهز. صوت اللي بيكلمك بس بيوصل للتليفون التاني. صوتك إنت بيفضل على مايك تليفون الخط',
           'no_permission' => 'Shizuku شغال بس محتاج تسمح لـ Trrn',
           'not_running' => 'افتح تطبيق Shizuku وشغّله (Wireless debugging)',
           'too_old' => 'حدّث تطبيق Shizuku',
           _ => 'نزّل Shizuku من Play Store',
         },
         'root' =>
-          root ? 'الصوت في الاتجاهين بالروت' : 'مفيش روت على التليفون ده',
+          root
+              ? 'صوت اللي بيكلمك بس بيوصل للتليفون التاني (زي Shizuku)'
+              : 'مفيش روت على التليفون ده',
         _ => 'قريبًا: الصوت في الاتجاهين بجودة كاملة',
       };
 

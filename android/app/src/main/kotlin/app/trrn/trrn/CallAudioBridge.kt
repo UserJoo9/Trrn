@@ -4,9 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -19,18 +16,17 @@ import java.io.File
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.nio.ByteBuffer
 import java.util.UUID
 import rikka.shizuku.Shizuku
 
 /**
  * Host side of call audio. Starts the privileged helper (CallAudioCapture)
  * through Shizuku or root, receives the call downlink from it over a
- * localhost socket and hands each 20 ms frame to Dart; plays the other
- * phone's microphone ("economy" uplink) through the call's audio output.
+ * localhost socket and hands each 20 ms frame to Dart. Only the downlink:
+ * the other direction needs the ESP32 board.
  *
  * Channels:
- *  - "trrn/audio" methods: status, requestShizuku, start {method, speaker}, stop, play (bytes)
+ *  - "trrn/audio" methods: status, requestShizuku, start {method}, stop
  *  - "trrn/audio_frames" events: ByteArray frames of the downlink
  */
 class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) {
@@ -42,7 +38,6 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     private var rootProcess: java.lang.Process? = null
     private var shizukuConnection: ServiceConnection? = null
     private var shizukuArgs: Shizuku.UserServiceArgs? = null
-    private var track: AudioTrack? = null
     @Volatile private var streaming = false
 
     init {
@@ -57,15 +52,9 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     requestShizuku()
                     result.success(null)
                 }
-                "start" -> result.success(
-                    start(call.argument<String>("method") ?: "", call.argument<Boolean>("speaker") ?: true)
-                )
+                "start" -> result.success(start(call.argument<String>("method") ?: ""))
                 "stop" -> {
                     stop()
-                    result.success(null)
-                }
-                "play" -> {
-                    play(call.arguments as ByteArray)
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -118,7 +107,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     // MARK: start / stop
 
     /** Starts capturing the call downlink with [method] ("shizuku" or "root"). */
-    private fun start(method: String, speaker: Boolean): Boolean {
+    private fun start(method: String): Boolean {
         stop()
         val token = UUID.randomUUID().toString()
         val socket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
@@ -134,7 +123,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             return false
         }
         streaming = true
-        Thread({ accept(socket, token, speaker) }, "trrn-audio-accept").start()
+        Thread({ accept(socket, token) }, "trrn-audio-accept").start()
         return true
     }
 
@@ -174,7 +163,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         false
     }
 
-    private fun accept(socket: ServerSocket, token: String, speaker: Boolean) {
+    private fun accept(socket: ServerSocket, token: String) {
         try {
             socket.soTimeout = 15000
             val client = socket.accept()
@@ -191,11 +180,12 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 return
             }
             helperOut = client.getOutputStream()
-            if (speaker) command('S')
             Log.i(TAG, "helper connected, streaming downlink")
             val frame = ByteArray(CallAudioCapture.FRAME_BYTES)
+            var received = 0
             while (streaming) {
                 input.readFully(frame)
+                if (++received % 250 == 0) Log.i(TAG, "downlink frames to Dart: $received, sink=${frames != null}")
                 val copy = frame.copyOf()
                 main.post { frames?.success(copy) }
             }
@@ -215,10 +205,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     }
 
     fun stop() {
-        if (helperOut != null) {
-            command('s')
-            command('Q')
-        }
+        if (helperOut != null) command('Q')
         streaming = false
         helperOut = null
         try { server?.close() } catch (_: Exception) {}
@@ -233,40 +220,6 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         shizukuArgs = null
         rootProcess?.destroy()
         rootProcess = null
-        track?.let {
-            try { it.stop() } catch (_: Exception) {}
-            it.release()
-        }
-        track = null
-    }
-
-    // MARK: uplink (economy)
-
-    /** Plays the other phone's microphone as call audio; with the speaker on, the call's microphone hears it. */
-    private fun play(pcm: ByteArray) {
-        if (!streaming) return
-        val t = track ?: AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(CallAudioCapture.SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .build()
-            )
-            .setBufferSizeInBytes(CallAudioCapture.FRAME_BYTES * 8)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-            .also {
-                it.play()
-                track = it
-            }
-        t.write(ByteBuffer.wrap(pcm), pcm.size, AudioTrack.WRITE_NON_BLOCKING)
     }
 
     companion object {
