@@ -28,12 +28,21 @@ import UIKit
 
 // MARK: - Contacts on this iPhone
 
+/// Closes the keyboard of whichever native text field has it.
+func hideKeyboard() {
+  UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 /// "trrn/contacts" `list` returns [{name, numbers}] for every contact with a
 /// phone number, after asking for access the first time.
 enum ContactsBridge {
   static func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "trrn/contacts", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
+      if call.method == "hideKeyboard" {
+        hideKeyboard()
+        return result(nil)
+      }
       guard call.method == "list" else { return result(FlutterMethodNotImplemented) }
       let store = CNContactStore()
       store.requestAccess(for: .contacts) { granted, error in
@@ -638,6 +647,8 @@ struct ContactsListView: View {
         TextField("بحث", text: $query)
           .textFieldStyle(.plain)
           .autocorrectionDisabled()
+          .submitLabel(.search)
+          .onSubmit { hideKeyboard() }
         if !query.isEmpty {
           Button { query = "" } label: {
             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -660,7 +671,10 @@ struct ContactsListView: View {
           ForEach(sections, id: \.0) { section in
             Section(header: Text(section.0)) {
               ForEach(section.1) { entry in
-                Button { picked = entry } label: {
+                Button {
+                  hideKeyboard()
+                  picked = entry
+                } label: {
                   Text(entry.name).foregroundStyle(Color.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -673,6 +687,7 @@ struct ContactsListView: View {
         }
         .listStyle(.plain)
         .modifier(ClearListBackground())
+        .simultaneousGesture(DragGesture().onChanged { _ in hideKeyboard() })
       }
     }
     .environment(\.layoutDirection, .rightToLeft)
@@ -693,7 +708,7 @@ struct ContactsListView: View {
 struct ClearListBackground: ViewModifier {
   func body(content: Content) -> some View {
     if #available(iOS 16.0, *) {
-      content.scrollContentBackground(.hidden)
+      content.scrollContentBackground(.hidden).scrollDismissesKeyboard(.immediately)
     } else {
       content
     }

@@ -50,10 +50,14 @@ class _ClientScreenState extends State<ClientScreen> {
             onChangeRole: widget.onChangeRole,
           );
         }
-        // On the iPhone the system call screen (CallKit) shows the call.
-        if (_client.call != CallState.idle && !CallKit.enabled) {
-          return _CallView(client: _client);
-        }
+        // On the iPhone, CallKit rings for incoming calls. Once a call is
+        // under way iOS only shows a green pill while the app is open (it
+        // never shows its full screen for outgoing calls), so the app shows
+        // its own call screen then.
+        final showCall = CallKit.enabled
+            ? _client.call == CallState.active
+            : _client.call != CallState.idle;
+        if (showCall) return _CallView(client: _client);
         return Scaffold(
           extendBody: useNativeGlass,
           appBar: AppBar(
@@ -105,7 +109,10 @@ class _ClientScreenState extends State<ClientScreen> {
           ),
           bottomNavigationBar: GlassTabBar(
             selected: _tab,
-            onSelected: (i) => setState(() => _tab = i),
+            onSelected: (i) {
+              hideNativeKeyboard();
+              setState(() => _tab = i);
+            },
             items: [
               const GlassTabItem(
                 label: 'الأرقام',

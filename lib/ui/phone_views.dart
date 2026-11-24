@@ -6,6 +6,17 @@ import 'package:material_ui/material_ui.dart';
 import '../protocol.dart';
 import 'glass.dart';
 
+/// Closes the keyboard of a native text field (the contacts search), which
+/// Flutter's own focus handling does not reach.
+Future<void> hideNativeKeyboard() async {
+  if (!useNativeGlass) return;
+  try {
+    await const MethodChannel('trrn/contacts').invokeMethod('hideKeyboard');
+  } on PlatformException {
+    // Nothing to hide.
+  }
+}
+
 /// The dial pad. On iOS it is the native SwiftUI keypad with Liquid Glass
 /// keys (KeypadView in ios/Runner/AppDelegate.swift); on Android a Material
 /// keypad.
@@ -206,6 +217,12 @@ class _ContactsListState extends State<ContactsList> {
     super.didChangeDependencies();
     _inset = MediaQuery.paddingOf(context).bottom;
     _channel?.invokeMethod('update', _params);
+  }
+
+  @override
+  void dispose() {
+    hideNativeKeyboard();
+    super.dispose();
   }
 
   @override
