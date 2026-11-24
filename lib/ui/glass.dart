@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -85,6 +87,10 @@ class _GlassTabBarState extends State<GlassTabBar> {
         height: 66,
         child: UiKitView(
           viewType: 'trrn/glass-tabbar',
+          // The selection bubble can be dragged across the tabs.
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+          },
           creationParams: _params,
           creationParamsCodec: const StandardMessageCodec(),
           onPlatformViewCreated: (id) {

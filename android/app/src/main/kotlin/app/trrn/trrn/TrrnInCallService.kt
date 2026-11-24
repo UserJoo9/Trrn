@@ -88,6 +88,27 @@ class TrrnInCallService : InCallService() {
         return true
     }
 
+    private var routeBefore = -1
+
+    /**
+     * Takes the call's sound off this phone's earpiece and speaker by moving
+     * it to the "streaming" route (Android 14+), the route Telecom uses when a
+     * call's audio is carried to another device. Logs what Telecom did.
+     */
+    fun silenceLocally() {
+        if (android.os.Build.VERSION.SDK_INT < 34) return
+        routeBefore = callAudioState?.route ?: -1
+        setAudioRoute(CallAudioState.ROUTE_STREAMING)
+        android.os.Handler(mainLooper).postDelayed({
+            Log.i(TAG, "route after streaming request: ${callAudioState?.route} (was $routeBefore)")
+        }, 1000)
+    }
+
+    fun restoreLocally() {
+        if (routeBefore > 0 && routeBefore != CallAudioState.ROUTE_STREAMING) setAudioRoute(routeBefore)
+        routeBefore = -1
+    }
+
     fun answer(): Boolean {
         val call = calls.firstOrNull { it.details.state == Call.STATE_RINGING } ?: return false
         call.answer(VideoProfile.STATE_AUDIO_ONLY)

@@ -130,13 +130,11 @@ struct InCallView: View {
       VStack(spacing: 0) {
         header.padding(.top, 48)
         Spacer()
-        if model.keypad {
-          // Low on the screen, within reach of the thumb.
-          keypad.padding(.bottom, 28)
-        } else {
-          grid
-          Spacer()
+        // Buttons and keypad sit low, just above the end button, within thumb reach.
+        Group {
+          if model.keypad { keypad } else { grid }
         }
+        .padding(.bottom, 32)
         endButton.padding(.bottom, 40)
       }
       .padding(.horizontal, 24)
@@ -180,8 +178,9 @@ struct InCallView: View {
   }
 
   private var grid: some View {
-    VStack(spacing: 22) {
-      HStack(spacing: 28) {
+    VStack(spacing: 18) {
+      // Three columns, two rows, all cells the same size, like the Phone app.
+      LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 26), count: 3), spacing: 20) {
         CallButton(symbol: model.muted ? "mic.slash.fill" : "mic.slash", label: "كتم",
                    on: model.muted, enabled: model.controls) {
           model.muted.toggle()
@@ -195,19 +194,19 @@ struct InCallView: View {
           let session = AVAudioSession.sharedInstance()
           try? session.overrideOutputAudioPort(model.speaker ? .speaker : .none)
         }
-      }
-      HStack(spacing: 28) {
         VStack(spacing: 8) {
           RoutePicker()
             .frame(width: 76, height: 76)
             .modifier(GlassShape(round: true, tint: nil))
-          Text("الصوت").font(.footnote)
+          Text("الصوت").font(.footnote).lineLimit(1)
         }
         // Always in the same place; greyed out when the call cannot be held.
         CallButton(symbol: "pause.fill", label: "انتظار", on: model.held, enabled: model.controls && model.canHold) {
           model.held.toggle()
           send("hold", model.held)
         }
+        // Keeps the grid balanced (the Phone app's sixth button is not available).
+        Color.clear.frame(width: 76, height: 76)
       }
       if !model.controls {
         Text("الكتم ولوحة الأرقام محتاجين طريقة الصوت الأساسية أو الروت على تليفون الخط")
@@ -282,7 +281,7 @@ struct CallButton: View {
       .modifier(GlassShape(round: true, tint: nil))
       .disabled(!enabled)
       .opacity(enabled ? 1 : 0.4)
-      Text(label).font(.footnote).foregroundStyle(enabled ? .primary : .secondary)
+      Text(label).font(.footnote).lineLimit(1).foregroundStyle(enabled ? .primary : .secondary)
     }
   }
 }
@@ -875,51 +874,92 @@ final class TabBarModel: ObservableObject {
 struct GlassTabBar: View {
   @ObservedObject var model: TabBarModel
   let onSelect: (Int) -> Void
-  @Namespace private var bubble
+
+  /// Where the finger is while dragging the selection bubble, or nil.
+  @State private var dragX: CGFloat?
+
+  private let spring = Animation.spring(response: 0.35, dampingFraction: 0.8)
 
   var body: some View {
-    HStack(spacing: 4) {
-      ForEach(model.items) { item in
-        Button {
-          withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            model.selected = item.id
+    GeometryReader { geo in
+      let count = max(model.items.count, 1)
+      let inner = geo.size.width - 16
+      let itemWidth = inner / CGFloat(count)
+      let selectedIndex = model.items.firstIndex { $0.id == model.selected } ?? 0
+      let hovered = dragX.map { min(max(Int($0 / itemWidth), 0), count - 1) }
+      ZStack(alignment: .leading) {
+        // The Liquid Glass bubble behind the selected tab. It follows the
+        // finger while dragged (slightly lifted) and snaps to a tab on release.
+        Color.clear
+          .modifier(GlassCapsule())
+          .frame(width: itemWidth, height: geo.size.height - 12)
+          .scaleEffect(dragX == nil ? 1 : 1.08)
+          .offset(x: bubbleX(selectedIndex, itemWidth, inner))
+          .animation(dragX == nil ? spring : .interactiveSpring(), value: dragX)
+          .animation(spring, value: model.selected)
+
+        HStack(spacing: 0) {
+          ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+            Button {
+              withAnimation(spring) { model.selected = item.id }
+              onSelect(item.id)
+            } label: {
+              tabLabel(item, highlighted: (hovered ?? selectedIndex) == index)
+                .frame(width: itemWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
           }
-          onSelect(item.id)
-        } label: {
-          VStack(spacing: 2) {
-            Image(systemName: item.symbol)
-              .font(.system(size: 20, weight: .medium))
-              .overlay(alignment: .topTrailing) {
-                if item.badge > 0 {
-                  Text("\(item.badge)")
-                    .font(.caption2.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .background(Capsule().fill(.red))
-                    .offset(x: 10, y: -6)
-                }
-              }
-            Text(item.label).font(.caption2)
+        }
+      }
+      .padding(.horizontal, 8)
+      .frame(width: geo.size.width, height: geo.size.height)
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 6)
+          .onChanged { value in
+            dragX = min(max(value.location.x - 8, itemWidth / 2), inner - itemWidth / 2)
           }
-          .frame(maxWidth: .infinity, minHeight: 50)
-          .foregroundStyle(model.selected == item.id ? Color.accentColor : Color.primary)
-          .background {
-            // The selected tab sits in a Liquid Glass bubble that slides between tabs.
-            if model.selected == item.id {
-              Color.clear
-                .modifier(GlassCapsule())
-                .matchedGeometryEffect(id: "selected", in: bubble)
+          .onEnded { value in
+            let x = min(max(value.location.x - 8, 0), inner - 1)
+            let index = min(max(Int(x / itemWidth), 0), count - 1)
+            dragX = nil
+            let id = model.items[index].id
+            if id != model.selected {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              withAnimation(spring) { model.selected = id }
+              onSelect(id)
             }
           }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-      }
+      )
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 6)
     .modifier(GlassCapsule())
     .padding(.horizontal, 2)
+  }
+
+  private func bubbleX(_ selected: Int, _ itemWidth: CGFloat, _ inner: CGFloat) -> CGFloat {
+    if let dragX { return dragX - itemWidth / 2 }
+    return CGFloat(selected) * itemWidth
+  }
+
+  private func tabLabel(_ item: TabBarModel.Item, highlighted: Bool) -> some View {
+    VStack(spacing: 2) {
+      Image(systemName: item.symbol)
+        .font(.system(size: 20, weight: .medium))
+        .overlay(alignment: .topTrailing) {
+          if item.badge > 0 {
+            Text("\(item.badge)")
+              .font(.caption2.bold())
+              .foregroundStyle(.white)
+              .padding(.horizontal, 5)
+              .background(Capsule().fill(.red))
+              .offset(x: 10, y: -6)
+          }
+        }
+      Text(item.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
+    }
+    .foregroundStyle(highlighted ? Color.accentColor : Color.primary)
   }
 }
 
