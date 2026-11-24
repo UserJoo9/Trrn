@@ -296,8 +296,9 @@ class _DialViewState extends State<_DialView> {
   @override
   Widget build(BuildContext context) {
     final connected = widget.client.state == LinkState.connected;
+    final inset = MediaQuery.paddingOf(context).bottom;
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + inset),
       child: Column(
         children: [
           TextField(
@@ -377,18 +378,23 @@ class _InboxView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final inset = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
-      floatingActionButton: FloatingActionButton(
-        onPressed: client.state == LinkState.connected
-            ? () => _compose(context)
-            : null,
-        child: const Icon(Icons.edit),
+      floatingActionButton: Padding(
+        padding: EdgeInsets.only(bottom: inset),
+        child: FloatingActionButton(
+          onPressed: client.state == LinkState.connected
+              ? () => _compose(context)
+              : null,
+          child: const Icon(Icons.edit),
+        ),
       ),
       body: client.inbox.isEmpty
           ? const Center(
               child: Text('الرسايل اللي توصل لتليفون الخط هتظهر هنا'),
             )
           : ListView.separated(
+              padding: EdgeInsets.only(bottom: inset + 88),
               itemCount: client.inbox.length,
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (context, i) {
