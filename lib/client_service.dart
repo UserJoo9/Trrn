@@ -9,6 +9,7 @@ import 'package:web_socket_channel/io.dart';
 import 'callkit.dart';
 import 'contact_book.dart';
 import 'protocol.dart';
+import 'messages.dart';
 import 'recents.dart';
 import 'sims.dart';
 
@@ -35,7 +36,12 @@ class ClientService extends ChangeNotifier {
   DateTime? callStarted;
   bool speakerOn = false;
   String? lastError;
-  final List<SmsMessage> inbox = [];
+  final MessagesBook messages = MessagesBook();
+
+  /// The conversation open on screen, kept fresh when the SIM phone's SMS
+  /// change.
+  int openThreadId = -1;
+  String openAddress = '';
   final Map<String, FoundHost> found = {};
   final ContactBook contacts = ContactBook();
   final RecentsBook recents = RecentsBook();
@@ -65,6 +71,7 @@ class ClientService extends ChangeNotifier {
     _callKit; // Listen for CallKit actions from the start.
     contacts.load().then((_) => notifyListeners());
     recents.load().then((_) => notifyListeners());
+    messages.load().then((_) => notifyListeners());
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString('client_address');
     _pin = prefs.getString('client_pin');
@@ -134,7 +141,6 @@ class ClientService extends ChangeNotifier {
     await prefs.remove('client_address');
     await prefs.remove('client_pin');
     state = LinkState.idle;
-    inbox.clear();
     notifyListeners();
     await discover();
   }
@@ -212,17 +218,32 @@ class ClientService extends ChangeNotifier {
       case TrrnProtocol.recents:
         recents.set((msg['list'] as List?) ?? const []);
       case TrrnProtocol.sms:
-        inbox.insert(
-          0,
-          SmsMessage(
-            from: '${msg['from']}',
-            body: '${msg['body']}',
-            time: DateTime.fromMillisecondsSinceEpoch(
-              (msg['ts'] as num?)?.toInt() ?? 0,
-            ),
-            subId: (msg['subId'] as num?)?.toInt() ?? -1,
-          ),
-        );
+        // The conversation list follows from the SIM phone's SMS database.
+        _send(TrrnProtocol.threadsGet);
+      case TrrnProtocol.threads:
+        messages.setThreads((msg['list'] as List?) ?? const []).then((_) {
+          _resolveOpenThread();
+          if (openThreadId >= 0 || openAddress.isNotEmpty) _requestThread();
+          notifyListeners();
+        });
+      case TrrnProtocol.thread:
+        final id = (msg['threadId'] as num?)?.toInt() ?? -1;
+        final before = (msg['before'] as num?)?.toInt();
+        final list = (msg['list'] as List?) ?? const [];
+        var threadId = id;
+        if (threadId < 0 && list.isNotEmpty) {
+          threadId = Sms.fromJson(list.first).threadId;
+          if (numberKey('${msg['address']}') == numberKey(openAddress)) {
+            openThreadId = threadId;
+          }
+        }
+        messages
+            .setThread(threadId, before, list)
+            .then((_) => notifyListeners());
+      case TrrnProtocol.smsStatus:
+        final ref = '${msg['ref'] ?? ''}';
+        messages.setStatus(ref, '${msg['status'] ?? 'sent'}');
+        if (msg['status'] == 'sent') _requestThread();
       case TrrnProtocol.result:
         if (msg['ok'] != true) {
           lastError =
@@ -319,23 +340,91 @@ class ClientService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Opens a conversation by thread id, or by address for a new one.
+  Future<void> openThread(int threadId, String address) async {
+    openThreadId = threadId;
+    openAddress = address;
+    _resolveOpenThread();
+    await messages.loadCached(openThreadId);
+    if (openThreadId >= 0) await messages.markRead(openThreadId);
+    _requestThread();
+    notifyListeners();
+  }
+
+  void closeThread() {
+    openThreadId = -1;
+    openAddress = '';
+    notifyListeners();
+  }
+
+  void loadOlder() {
+    final oldest = messages.oldest(openThreadId);
+    if (oldest == null) return;
+    _send(TrrnProtocol.threadGet, {
+      'threadId': openThreadId,
+      'address': openAddress,
+      'before': oldest.millisecondsSinceEpoch,
+    });
+  }
+
+  Future<void> markThreadRead(int threadId) async {
+    await messages.markRead(threadId);
+    notifyListeners();
+  }
+
+  Future<void> hideThread(int threadId) async {
+    await messages.hide(threadId);
+    notifyListeners();
+  }
+
+  void _resolveOpenThread() {
+    if (openThreadId < 0 && openAddress.isNotEmpty) {
+      openThreadId = messages.threadFor(openAddress)?.threadId ?? -1;
+    }
+  }
+
+  void _requestThread() {
+    if (openThreadId < 0 && openAddress.isEmpty) return;
+    _send(TrrnProtocol.threadGet, {
+      'threadId': openThreadId,
+      'address': openAddress,
+    });
+  }
+
+  int _refs = 0;
+
+  /// Sends an SMS; it shows as "sending" until the SIM phone reports back.
   void sendSms(String to, String body, {int? subId}) {
     if (to.trim().isEmpty || body.trim().isEmpty) return;
+    final ref = '${DateTime.now().microsecondsSinceEpoch}-${_refs++}';
+    messages.addPending(
+      Sms(
+        id: -1,
+        threadId: openThreadId,
+        address: to.trim(),
+        body: body,
+        time: DateTime.now(),
+        outgoing: true,
+        status: 'sending',
+        subId: subId ?? -1,
+        ref: ref,
+      ),
+    );
     _send(TrrnProtocol.sendSms, {
       'to': to.trim(),
       'body': body,
       'subId': ?subId,
+      'ref': ref,
     });
-    inbox.insert(
-      0,
-      SmsMessage(
-        from: to.trim(),
-        body: body,
-        time: DateTime.now(),
-        outgoing: true,
-      ),
-    );
     notifyListeners();
+  }
+
+  /// Sends a failed message again.
+  void retrySms(String ref) {
+    final p = messages.pending(ref);
+    if (p == null) return;
+    messages.removePending(ref);
+    sendSms(p.address, p.body, subId: p.subId >= 0 ? p.subId : null);
   }
 
   @override

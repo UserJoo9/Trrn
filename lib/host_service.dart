@@ -203,6 +203,7 @@ class HostService extends ChangeNotifier {
             _sendSims(ws);
             await _sendContacts(ws);
             await _sendRecents(ws);
+            await _sendThreads(ws);
           } else {
             ws.add(
               TrrnProtocol.encode(TrrnProtocol.denied, {'reason': 'wrong_pin'}),
@@ -246,6 +247,7 @@ class HostService extends ChangeNotifier {
           'to': msg['to'],
           'body': msg['body'],
           'subId': _simFor(msg['subId'], simSettings.smsSim),
+          'ref': '${msg['ref'] ?? ''}',
         };
       case TrrnProtocol.simSettings:
         await updateSimSettings(SimSettings.fromJson(msg['settings']));
@@ -258,6 +260,12 @@ class HostService extends ChangeNotifier {
         return;
       case TrrnProtocol.recentsGet:
         await _sendRecents(ws);
+        return;
+      case TrrnProtocol.threadsGet:
+        await _sendThreads(ws);
+        return;
+      case TrrnProtocol.threadGet:
+        await _sendThread(ws, msg);
         return;
       default:
         return;
@@ -287,6 +295,16 @@ class HostService extends ChangeNotifier {
       for (final ws in _clients.toList()) {
         _sendRecents(ws);
       }
+      return;
+    }
+    if (type == 'sms_changed') {
+      for (final ws in _clients.toList()) {
+        _sendThreads(ws);
+      }
+      return;
+    }
+    if (type == TrrnProtocol.smsStatus) {
+      _broadcastToClients(TrrnProtocol.encode(type, fields));
       return;
     }
     if (type == 'sims_changed') {
@@ -374,6 +392,7 @@ class HostService extends ChangeNotifier {
     for (final ws in _clients.toList()) {
       _sendSims(ws);
       await _sendRecents(ws);
+      await _sendThreads(ws);
     }
   }
 
@@ -385,6 +404,51 @@ class HostService extends ChangeNotifier {
       ws.add(TrrnProtocol.encode(TrrnProtocol.contacts, {'list': list}));
     } on PlatformException catch (e) {
       _log('الأسماء: ${e.message}');
+    }
+  }
+
+  /// Sends the conversation list to one client, without SIMs whose SMS are
+  /// not relayed.
+  Future<void> _sendThreads(WebSocket ws) async {
+    try {
+      final list = await _methods.invokeListMethod<Object?>('threads') ?? [];
+      final shown = [
+        for (final t in list)
+          if (t is! Map ||
+              simSettings.smsOn((t['subId'] as num?)?.toInt() ?? -1))
+            t,
+      ];
+      ws.add(TrrnProtocol.encode(TrrnProtocol.threads, {'list': shown}));
+    } on PlatformException catch (e) {
+      _log('الرسايل: ${e.message}');
+    }
+  }
+
+  Future<void> _sendThread(WebSocket ws, Map<String, Object?> msg) async {
+    try {
+      final list =
+          await _methods.invokeListMethod<Object?>('thread', {
+            'threadId': msg['threadId'] ?? -1,
+            'address': msg['address'] ?? '',
+            'before': msg['before'],
+          }) ??
+          [];
+      final shown = [
+        for (final m in list)
+          if (m is! Map ||
+              simSettings.smsOn((m['subId'] as num?)?.toInt() ?? -1))
+            m,
+      ];
+      ws.add(
+        TrrnProtocol.encode(TrrnProtocol.thread, {
+          'threadId': msg['threadId'] ?? -1,
+          'address': msg['address'] ?? '',
+          'before': msg['before'],
+          'list': shown,
+        }),
+      );
+    } on PlatformException catch (e) {
+      _log('الرسايل: ${e.message}');
     }
   }
 

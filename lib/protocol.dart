@@ -12,11 +12,14 @@ class TrrnProtocol {
   static const String answer = 'answer';
   static const String hangUp = 'hang_up';
   static const String dial = 'dial'; // {number, subId?}
-  static const String sendSms = 'send_sms'; // {to, body, subId?}
+  static const String sendSms = 'send_sms'; // {to, body, subId?, ref?}
   static const String speaker = 'speaker'; // {on}
   static const String contactsGet = 'contacts_get';
   static const String recentsGet = 'recents_get';
   static const String simSettings = 'sim_settings'; // {settings}
+  static const String threadsGet = 'threads_get';
+  // {threadId, address, before?}: 100 messages older than before (ms).
+  static const String threadGet = 'thread_get';
 
   // Host -> client
   static const String welcome = 'welcome'; // {host, battery, call, number}
@@ -30,6 +33,11 @@ class TrrnProtocol {
   // {list: [{id, number, name, type: incoming|outgoing|missed|rejected, ts, duration}]}
   static const String recents = 'recents';
   static const String sims = 'sims'; // {list: [Sim], settings: SimSettings}
+  // {list: [{threadId, address, body, ts, outgoing, unread, subId}]}
+  static const String threads = 'threads';
+  // {threadId, address, before, list: [{id, threadId, address, body, ts, outgoing, status, subId}]}
+  static const String thread = 'thread';
+  static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
 
   static String encode(String type, [Map<String, Object?> fields = const {}]) =>
       jsonEncode({'t': type, ...fields});

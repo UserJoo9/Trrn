@@ -23,6 +23,7 @@ import UIKit
       ContactsBridge.register(with: registrar.messenger())
       CallKitController.shared.register(with: registrar.messenger())
       SimSettingsBridge.register(with: registrar.messenger())
+      ChatController.shared.register(with: registrar.messenger())
     }
   }
 }
@@ -266,11 +267,12 @@ enum TrrnGlass {
     registrar.register(GlassFactory(messenger: messenger, kind: .keypad), withId: "trrn/keypad")
     registrar.register(GlassFactory(messenger: messenger, kind: .contacts), withId: "trrn/contacts-list")
     registrar.register(GlassFactory(messenger: messenger, kind: .recents), withId: "trrn/recents")
+    registrar.register(GlassFactory(messenger: messenger, kind: .messages), withId: "trrn/messages-list")
   }
 }
 
 final class GlassFactory: NSObject, FlutterPlatformViewFactory {
-  enum Kind { case tabBar, button, keypad, contacts, recents }
+  enum Kind { case tabBar, button, keypad, contacts, recents, messages }
 
   private let messenger: FlutterBinaryMessenger
   private let kind: Kind
@@ -294,6 +296,7 @@ final class GlassFactory: NSObject, FlutterPlatformViewFactory {
     case .keypad: return KeypadPlatformView(params: params, channel: channel)
     case .contacts: return ContactsPlatformView(params: params, channel: channel)
     case .recents: return RecentsPlatformView(params: params, channel: channel)
+    case .messages: return MessagesPlatformView(params: params, channel: channel)
     }
   }
 }
@@ -1160,6 +1163,659 @@ enum SimSettingsBridge {
     var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
     while let presented = top?.presentedViewController { top = presented }
     return top
+  }
+}
+
+// MARK: Messages list
+
+final class MessagesListModel: ObservableObject {
+  struct Row: Identifiable {
+    let id: Int
+    let address: String
+    let name: String
+    let initials: String
+    let preview: String
+    let date: Date
+    let unread: Bool
+    let sim: String
+  }
+
+  @Published var rows: [Row] = []
+  @Published var bottomInset: CGFloat = 0
+
+  func update(_ params: [String: Any]) {
+    rows = (params["threads"] as? [[String: Any]] ?? []).map { t in
+      Row(
+        id: (t["threadId"] as? NSNumber)?.intValue ?? -1,
+        address: t["address"] as? String ?? "",
+        name: t["name"] as? String ?? "",
+        initials: t["initials"] as? String ?? "",
+        preview: t["preview"] as? String ?? "",
+        date: Date(timeIntervalSince1970: ((t["ts"] as? NSNumber)?.doubleValue ?? 0) / 1000),
+        unread: t["unread"] as? Bool ?? false,
+        sim: t["sim"] as? String ?? ""
+      )
+    }
+    bottomInset = CGFloat(params["bottomInset"] as? Double ?? 0)
+  }
+}
+
+struct Avatar: View {
+  let initials: String
+  var size: CGFloat = 44
+
+  var body: some View {
+    ZStack {
+      Circle().fill(LinearGradient(
+        colors: [Color(white: 0.62), Color(white: 0.45)],
+        startPoint: .top, endPoint: .bottom))
+      if initials.isEmpty {
+        Image(systemName: "person.fill")
+          .font(.system(size: size * 0.5))
+          .foregroundStyle(.white)
+      } else {
+        Text(initials)
+          .font(.system(size: size * 0.4, weight: .semibold))
+          .foregroundStyle(.white)
+      }
+    }
+    .frame(width: size, height: size)
+  }
+}
+
+/// The Messages app's conversation list: large title, compose button,
+/// search, rows with avatar, preview, time and an unread dot.
+struct MessagesListView: View {
+  @ObservedObject var model: MessagesListModel
+  let send: (String, Any?) -> Void
+  @State private var query = ""
+
+  private var rows: [MessagesListModel.Row] {
+    let q = query.trimmingCharacters(in: .whitespaces)
+    if q.isEmpty { return model.rows }
+    let digits = q.filter(\.isNumber)
+    return model.rows.filter {
+      $0.name.localizedCaseInsensitiveContains(q)
+        || $0.preview.localizedCaseInsensitiveContains(q)
+        || (!digits.isEmpty && $0.address.filter(\.isNumber).contains(digits))
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Text("الرسايل").font(.largeTitle.bold())
+        Spacer()
+        Button { send("compose", nil) } label: {
+          Image(systemName: "square.and.pencil")
+            .font(.system(size: 20, weight: .medium))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(GlassShape(round: true, tint: nil))
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("بحث", text: $query)
+          .textFieldStyle(.plain)
+          .autocorrectionDisabled()
+          .submitLabel(.search)
+          .onSubmit { hideKeyboard() }
+        if !query.isEmpty {
+          Button { query = "" } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 40)
+      .modifier(GlassCapsule())
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+
+      if rows.isEmpty {
+        Spacer()
+        Text(query.isEmpty ? "مفيش رسايل لسه" : "مفيش نتايج").foregroundStyle(.secondary)
+        Spacer()
+      } else {
+        List {
+          ForEach(rows) { row in
+            rowView(row)
+              .listRowBackground(Color.clear)
+              .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 16))
+              .swipeActions(edge: .leading) {
+                if row.unread {
+                  Button { send("markRead", row.id) } label: {
+                    Label("مقروءة", systemImage: "message")
+                  }
+                  .tint(.blue)
+                }
+              }
+              .swipeActions(edge: .trailing) {
+                Button(role: .destructive) { send("hide", row.id) } label: {
+                  Label("إخفاء", systemImage: "eye.slash")
+                }
+              }
+          }
+          Color.clear.frame(height: model.bottomInset).listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .modifier(ClearListBackground())
+        .simultaneousGesture(DragGesture().onChanged { _ in hideKeyboard() })
+      }
+    }
+    .environment(\.layoutDirection, .rightToLeft)
+  }
+
+  private func rowView(_ row: MessagesListModel.Row) -> some View {
+    HStack(spacing: 10) {
+      Circle()
+        .fill(row.unread ? Color.blue : Color.clear)
+        .frame(width: 10, height: 10)
+      Avatar(initials: row.initials)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(row.name).font(.body.weight(.semibold)).lineLimit(1)
+          if !row.sim.isEmpty { SimBadge(text: row.sim) }
+          Spacer(minLength: 4)
+          Text(RecentsView.relative(row.date)).font(.subheadline).foregroundStyle(.secondary)
+          Image(systemName: "chevron.left").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        Text(row.preview)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+      }
+    }
+    .contentShape(Rectangle())
+    .onTapGesture {
+      hideKeyboard()
+      send("open", ["threadId": row.id, "address": row.address])
+    }
+  }
+}
+
+final class MessagesPlatformView: GlassHost<MessagesListView> {
+  private let model = MessagesListModel()
+
+  init(params: [String: Any], channel: FlutterMethodChannel) {
+    model.update(params)
+    let view = MessagesListView(model: model) { method, args in
+      channel.invokeMethod(method, arguments: args)
+    }
+    super.init(view)
+    channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "update", let params = call.arguments as? [String: Any] {
+        self?.model.update(params)
+      }
+      result(nil)
+    }
+  }
+}
+
+// MARK: Chat
+
+final class ChatModel: ObservableObject {
+  struct Message: Identifiable {
+    let id: String
+    let body: String
+    let date: Date
+    let outgoing: Bool
+    let status: String
+    let ref: String
+    let otp: String
+  }
+
+  struct Sim: Identifiable {
+    let id: Int
+    let label: String
+    let badge: String
+  }
+
+  struct Suggestion: Identifiable {
+    let id: String
+    let name: String
+    let number: String
+  }
+
+  @Published var address = ""
+  @Published var name = ""
+  @Published var initials = ""
+  @Published var messages: [Message] = []
+  @Published var more = false
+  @Published var canSend = true
+  @Published var sims: [Sim] = []
+  @Published var askSim = false
+  @Published var subId: Int? = nil
+  @Published var composing = false
+  @Published var contacts: [(name: String, numbers: [String])] = []
+
+  func update(_ p: [String: Any]) {
+    if let v = p["address"] as? String { address = v }
+    if let v = p["name"] as? String { name = v }
+    if let v = p["initials"] as? String { initials = v }
+    if let list = p["messages"] as? [[String: Any]] {
+      messages = list.map { m in
+        Message(
+          id: m["key"] as? String ?? UUID().uuidString,
+          body: m["body"] as? String ?? "",
+          date: Date(timeIntervalSince1970: ((m["ts"] as? NSNumber)?.doubleValue ?? 0) / 1000),
+          outgoing: m["outgoing"] as? Bool ?? false,
+          status: m["status"] as? String ?? "sent",
+          ref: m["ref"] as? String ?? "",
+          otp: m["otp"] as? String ?? ""
+        )
+      }
+    }
+    if let v = p["more"] as? Bool { more = v }
+    if let v = p["canSend"] as? Bool { canSend = v }
+    if let v = p["askSim"] as? Bool { askSim = v }
+    if let list = p["sims"] as? [[String: Any]] {
+      sims = list.map {
+        Sim(id: ($0["subId"] as? NSNumber)?.intValue ?? -1,
+            label: $0["label"] as? String ?? "",
+            badge: $0["badge"] as? String ?? "")
+      }
+    }
+    if let list = p["contacts"] as? [[String: Any]] {
+      contacts = list.map { ($0["name"] as? String ?? "", $0["numbers"] as? [String] ?? []) }
+    }
+  }
+
+  func suggestions(for query: String) -> [Suggestion] {
+    let q = query.trimmingCharacters(in: .whitespaces)
+    if q.isEmpty { return [] }
+    let digits = q.filter(\.isNumber)
+    var out: [Suggestion] = []
+    for c in contacts {
+      let nameHit = c.name.localizedCaseInsensitiveContains(q)
+      for n in c.numbers where nameHit || (!digits.isEmpty && n.filter(\.isNumber).contains(digits)) {
+        out.append(Suggestion(id: c.name + n, name: c.name, number: n))
+      }
+      if out.count >= 40 { break }
+    }
+    return out
+  }
+}
+
+/// A Messages-style conversation: bubbles grouped by day, delivery status
+/// with retry, OTP copy chips, a growing text field and a send button. With
+/// `composing` it starts with a "إلى:" field and contact suggestions.
+struct ChatView: View {
+  @ObservedObject var model: ChatModel
+  let send: (String, Any?) -> Void
+  let close: () -> Void
+
+  @State private var text = ""
+  @State private var to = ""
+  @State private var pickingSim = false
+  @State private var copied = ""
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      if model.composing && model.address.isEmpty {
+        recipientField
+        suggestions
+      } else {
+        thread
+      }
+      inputBar
+    }
+    .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+    .environment(\.layoutDirection, .rightToLeft)
+    .confirmationDialog("تبعت من أنهي خط؟", isPresented: $pickingSim, titleVisibility: .visible) {
+      ForEach(model.sims) { sim in
+        Button(sim.label) { reallySend(subId: sim.id) }
+      }
+      Button("إلغاء", role: .cancel) {}
+    }
+  }
+
+  private var header: some View {
+    ZStack {
+      VStack(spacing: 2) {
+        if model.composing && model.address.isEmpty {
+          Text("رسالة جديدة").font(.headline)
+        } else {
+          Avatar(initials: model.initials, size: 40)
+          HStack(spacing: 4) {
+            Text(model.name.isEmpty ? model.address : model.name)
+              .font(.caption.weight(.semibold))
+              .lineLimit(1)
+            if let sim = model.sims.first(where: { $0.id == model.subId }), model.sims.count > 1 {
+              SimBadge(text: sim.badge)
+            }
+          }
+        }
+      }
+      HStack {
+        Button(action: close) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 18, weight: .semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(GlassShape(round: true, tint: nil))
+        Spacer()
+        if model.sims.count > 1 && !(model.composing && model.address.isEmpty) {
+          Menu {
+            ForEach(model.sims) { sim in
+              Button {
+                model.subId = sim.id
+              } label: {
+                if model.subId == sim.id {
+                  Label(sim.label, systemImage: "checkmark")
+                } else {
+                  Text(sim.label)
+                }
+              }
+            }
+          } label: {
+            Image(systemName: "simcard.2")
+              .font(.system(size: 18))
+              .frame(width: 44, height: 44)
+              .contentShape(Circle())
+          }
+          .modifier(GlassShape(round: true, tint: nil))
+        }
+      }
+      .padding(.horizontal, 12)
+    }
+    .padding(.vertical, 6)
+  }
+
+  private var recipientField: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text("إلى:").foregroundStyle(.secondary)
+        TextField("اسم أو رقم", text: $to)
+          .textFieldStyle(.plain)
+          .keyboardType(.default)
+          .autocorrectionDisabled()
+          .submitLabel(.next)
+          .onSubmit { useTyped() }
+      }
+      .padding(.horizontal, 16)
+      .frame(height: 44)
+      Divider()
+    }
+  }
+
+  private var suggestions: some View {
+    List {
+      let typed = to.filter { $0.isNumber || $0 == "+" }
+      if typed.count >= 3 {
+        Button { useTyped() } label: {
+          Label("إلى \(typed)", systemImage: "arrow.up.message")
+            .foregroundStyle(Color.accentColor)
+        }
+        .listRowBackground(Color.clear)
+      }
+      ForEach(model.suggestions(for: to)) { s in
+        Button { choose(s.number, name: s.name) } label: {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(s.name).foregroundStyle(Color.primary)
+            Text(s.number).font(.subheadline).foregroundStyle(.secondary)
+              .environment(\.layoutDirection, .leftToRight)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .listRowBackground(Color.clear)
+      }
+    }
+    .listStyle(.plain)
+    .modifier(ClearListBackground())
+  }
+
+  private func useTyped() {
+    let typed = to.filter { $0.isNumber || $0 == "+" }
+    if typed.count >= 3 { choose(typed, name: "") }
+  }
+
+  private func choose(_ number: String, name: String) {
+    model.address = number
+    model.name = name
+    send("select", number)
+  }
+
+  private var thread: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 4) {
+          if model.more {
+            Button("رسايل أقدم") { send("loadMore", nil) }
+              .font(.footnote)
+              .padding(.vertical, 8)
+          }
+          ForEach(Array(model.messages.enumerated()), id: \.element.id) { index, m in
+            if index == 0 || !Calendar.current.isDate(m.date, inSameDayAs: model.messages[index - 1].date) {
+              Text(Self.day(m.date))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+            }
+            bubble(m, last: index == model.messages.count - 1)
+          }
+          Color.clear.frame(height: 4).id("bottom")
+        }
+        .padding(.horizontal, 12)
+      }
+      .modifier(DismissKeyboardOnScroll())
+      .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+      .onChange(of: model.messages.count) { _ in
+        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+      }
+    }
+  }
+
+  private func bubble(_ m: ChatModel.Message, last: Bool) -> some View {
+    VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 3) {
+      Text(m.body)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .foregroundStyle(m.outgoing ? Color.white : Color.primary)
+        .background(
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(m.outgoing ? Color.green : Color(uiColor: .systemGray5))
+        )
+        .opacity(m.status == "sending" ? 0.6 : 1)
+        .contextMenu {
+          Button { UIPasteboard.general.string = m.body } label: {
+            Label("نسخ", systemImage: "doc.on.doc")
+          }
+          if !m.otp.isEmpty {
+            Button { copy(m.otp) } label: {
+              Label("نسخ الكود", systemImage: "number")
+            }
+          }
+        }
+      if !m.otp.isEmpty && !m.outgoing {
+        Button { copy(m.otp) } label: {
+          Label(copied == m.otp ? "اتنسخ" : "نسخ الكود \(m.otp)",
+                systemImage: copied == m.otp ? "checkmark" : "doc.on.doc")
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.plain)
+        .modifier(GlassCapsule())
+      }
+      if m.outgoing && m.status == "failed" {
+        Button { send("retry", m.ref) } label: {
+          Label("ما اتبعتتش · ابعت تاني", systemImage: "exclamationmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(.red)
+        }
+        .buttonStyle(.plain)
+      } else if m.outgoing && (last || m.status == "sending") {
+        Text(m.status == "sending" ? "بتتبعت..." : "اتبعتت")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
+    .padding(m.outgoing ? .leading : .trailing, 48)
+  }
+
+  private var inputBar: some View {
+    HStack(alignment: .bottom, spacing: 8) {
+      GrowingField(text: $text)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .modifier(GlassCapsule())
+      Button { trySend() } label: {
+        Image(systemName: "arrow.up")
+          .font(.system(size: 17, weight: .bold))
+          .foregroundStyle(.white)
+          .frame(width: 36, height: 36)
+          .background(Circle().fill(canSendNow ? Color.green : Color.gray.opacity(0.5)))
+      }
+      .buttonStyle(.plain)
+      .disabled(!canSendNow)
+      .padding(.bottom, 2)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+  }
+
+  private var canSendNow: Bool {
+    model.canSend && !model.address.isEmpty
+      && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func trySend() {
+    guard canSendNow else { return }
+    if model.subId == nil && model.askSim && model.sims.count > 1 {
+      pickingSim = true
+    } else {
+      reallySend(subId: model.subId)
+    }
+  }
+
+  private func reallySend(subId: Int?) {
+    var args: [String: Any] = ["address": model.address, "body": text]
+    if let subId { args["subId"] = subId }
+    send("send", args)
+    text = ""
+  }
+
+  private func copy(_ code: String) {
+    UIPasteboard.general.string = code
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    copied = code
+  }
+
+  static func day(_ date: Date) -> String {
+    let cal = Calendar.current
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "ar")
+    if cal.isDateInToday(date) { f.dateFormat = "'النهارده' h:mm a" }
+    else if cal.isDateInYesterday(date) { f.dateFormat = "'امبارح' h:mm a" }
+    else { f.dateFormat = "EEEE d MMMM yyyy" }
+    return f.string(from: date)
+  }
+}
+
+/// A text field that grows up to five lines (iOS 16+), single line before.
+struct GrowingField: View {
+  @Binding var text: String
+
+  var body: some View {
+    if #available(iOS 16.0, *) {
+      TextField("رسالة نصية", text: $text, axis: .vertical)
+        .lineLimit(1...5)
+        .textFieldStyle(.plain)
+    } else {
+      TextField("رسالة نصية", text: $text).textFieldStyle(.plain)
+    }
+  }
+}
+
+struct DismissKeyboardOnScroll: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 16.0, *) {
+      content.scrollDismissesKeyboard(.interactively)
+    } else {
+      content
+    }
+  }
+}
+
+/// Shows [ChatView] full screen over Flutter, sliding in like a pushed page.
+///
+/// "trrn/chat": Dart -> native `open` (payload), `update` (payload),
+/// `close`; native -> Dart `send {address, body, subId?}`, `retry ref`,
+/// `loadMore`, `select address` (new message recipient), `closed`.
+final class ChatController {
+  static let shared = ChatController()
+
+  private var channel: FlutterMethodChannel?
+  private var model: ChatModel?
+  private weak var host: UIViewController?
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/chat", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "open": self.open(args)
+      case "update": self.model?.update(args)
+      case "close": self.dismiss(notify: false)
+      default: return result(FlutterMethodNotImplemented)
+      }
+      result(nil)
+    }
+  }
+
+  private func open(_ args: [String: Any]) {
+    dismiss(notify: false)
+    let model = ChatModel()
+    model.composing = args["compose"] as? Bool ?? false
+    model.update(args)
+    self.model = model
+    let view = ChatView(
+      model: model,
+      send: { [weak self] method, value in self?.channel?.invokeMethod(method, arguments: value) },
+      close: { [weak self] in self?.dismiss(notify: true) }
+    )
+    let controller = UIHostingController(rootView: view)
+    controller.modalPresentationStyle = .fullScreen
+    guard let root = SimSettingsBridge.topController(), let window = root.view.window else { return }
+    let slide = CATransition()
+    slide.duration = 0.3
+    slide.type = .push
+    slide.subtype = .fromLeft
+    slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    window.layer.add(slide, forKey: kCATransition)
+    root.present(controller, animated: false)
+    host = controller
+  }
+
+  private func dismiss(notify: Bool) {
+    hideKeyboard()
+    if let host, let window = host.view.window {
+      let slide = CATransition()
+      slide.duration = 0.3
+      slide.type = .push
+      slide.subtype = .fromRight
+      slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      window.layer.add(slide, forKey: kCATransition)
+      host.dismiss(animated: false)
+    }
+    host = nil
+    model = nil
+    if notify { channel?.invokeMethod("closed", arguments: nil) }
   }
 }
 

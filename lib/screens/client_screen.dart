@@ -1,13 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../callkit.dart';
 import '../client_service.dart';
-import '../protocol.dart';
 import '../ui/glass.dart';
+import '../ui/messages_ui.dart';
 import '../ui/phone_views.dart';
 import '../ui/sim_ui.dart';
 
@@ -162,7 +161,7 @@ class _ClientScreenState extends State<ClientScreen> {
                     enabled: _client.state == LinkState.connected,
                     onDial: _dial,
                   ),
-                  _ => _InboxView(client: _client),
+                  _ => MessagesTab(client: _client),
                 },
               ),
             ],
@@ -195,7 +194,7 @@ class _ClientScreenState extends State<ClientScreen> {
                 label: 'الرسايل',
                 symbol: 'message.fill',
                 icon: Icons.sms_outlined,
-                badge: _client.inbox.length,
+                badge: _client.messages.unreadCount,
               ),
             ],
           ),
@@ -365,128 +364,6 @@ class _PairingViewState extends State<_PairingView> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _InboxView extends StatelessWidget {
-  const _InboxView({required this.client});
-  final ClientService client;
-
-  Future<void> _compose(BuildContext context, {String to = ''}) async {
-    final toCtrl = TextEditingController(text: to);
-    final bodyCtrl = TextEditingController();
-    final send = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            16,
-            16,
-            MediaQuery.of(context).viewInsets.bottom + 16,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: toCtrl,
-                keyboardType: TextInputType.phone,
-                textDirection: TextDirection.ltr,
-                decoration: const InputDecoration(labelText: 'إلى'),
-              ),
-              TextField(
-                controller: bodyCtrl,
-                autofocus: to.isNotEmpty,
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(labelText: 'الرسالة'),
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('ابعت'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (send != true || !context.mounted) return;
-    int? subId;
-    if (client.askSmsSim) {
-      subId = await pickSim(context, client.sims, 'تبعت من أنهي خط؟');
-      if (subId == null) return;
-    }
-    client.sendSms(toCtrl.text, bodyCtrl.text, subId: subId);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final inset = MediaQuery.paddingOf(context).bottom;
-    return Scaffold(
-      floatingActionButton: Padding(
-        padding: EdgeInsets.only(bottom: inset),
-        child: FloatingActionButton(
-          onPressed: client.state == LinkState.connected
-              ? () => _compose(context)
-              : null,
-          child: const Icon(Icons.edit),
-        ),
-      ),
-      body: client.inbox.isEmpty
-          ? const Center(
-              child: Text('الرسايل اللي توصل لتليفون الخط هتظهر هنا'),
-            )
-          : ListView.separated(
-              padding: EdgeInsets.only(bottom: inset + 88),
-              itemCount: client.inbox.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (context, i) {
-                final SmsMessage m = client.inbox[i];
-                final time =
-                    '${m.time.hour.toString().padLeft(2, '0')}:${m.time.minute.toString().padLeft(2, '0')}';
-                final isCode = RegExp(r'\b\d{4,8}\b')
-                    .firstMatch(m.body)
-                    ?.group(0);
-                return ListTile(
-                  leading: Icon(
-                    m.outgoing ? Icons.call_made : Icons.call_received,
-                  ),
-                  title: Text(
-                    [
-                      m.outgoing ? 'إلى ${m.from}' : m.from,
-                      if (client.simBadge(m.subId).isNotEmpty)
-                        '· الخط ${client.simBadge(m.subId)}',
-                    ].join(' '),
-                    textDirection: TextDirection.ltr,
-                    textAlign: TextAlign.right,
-                  ),
-                  subtitle: Text(m.body),
-                  trailing: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(time),
-                      if (isCode != null && !m.outgoing)
-                        InkWell(
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(text: isCode));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('اتنسخ $isCode')),
-                            );
-                          },
-                          child: const Icon(Icons.copy, size: 18),
-                        ),
-                    ],
-                  ),
-                  onTap: m.outgoing
-                      ? null
-                      : () => _compose(context, to: m.from),
-                );
-              },
-            ),
     );
   }
 }

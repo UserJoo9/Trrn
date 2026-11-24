@@ -66,6 +66,7 @@ class TrrnApplication : Application() {
                 Manifest.permission.CALL_PHONE,
                 Manifest.permission.RECEIVE_SMS,
                 Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_SMS,
                 Manifest.permission.ANSWER_PHONE_CALLS,
             )
             if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -134,6 +135,15 @@ class TrrnApplication : Application() {
                             call.argument<String>("to") ?: "",
                             call.argument<String>("body") ?: "",
                             call.argument<Int>("subId") ?: -1,
+                            call.argument<String>("ref") ?: "",
+                        )
+                    )
+                    "threads" -> result.success(threads())
+                    "thread" -> result.success(
+                        thread(
+                            call.argument<Number>("threadId")?.toLong() ?: -1L,
+                            call.argument<String>("address") ?: "",
+                            call.argument<Number>("before")?.toLong() ?: Long.MAX_VALUE,
                         )
                     )
                     "sims" -> result.success(sims())
@@ -368,8 +378,172 @@ class TrrnApplication : Application() {
         }
     }
 
+    // MARK: SMS history
+
+    private val smsChanged = Runnable { events?.success(mapOf("t" to "sms_changed")) }
+    private var smsObserved = false
+
+    /** Tells Dart when any SMS is added or changed (also ones sent from this phone). */
+    private val smsObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean) {
+            mainHandler.removeCallbacks(smsChanged)
+            mainHandler.postDelayed(smsChanged, 800)
+        }
+    }
+
+    private fun observeSms() {
+        if (smsObserved) return
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            contentResolver.registerContentObserver(Uri.parse("content://sms"), true, smsObserver)
+            smsObserved = true
+        } catch (e: SecurityException) {
+            // Tried again on the next request.
+        }
+    }
+
+    private fun requireSms() {
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("READ_SMS not granted")
+        }
+        observeSms()
+    }
+
+    private fun smsStatus(type: Int): String = when (type) {
+        Telephony.Sms.MESSAGE_TYPE_FAILED -> "failed"
+        Telephony.Sms.MESSAGE_TYPE_OUTBOX, Telephony.Sms.MESSAGE_TYPE_QUEUED -> "sending"
+        else -> "sent"
+    }
+
+    private fun isOutgoing(type: Int) = type != Telephony.Sms.MESSAGE_TYPE_INBOX
+
+    /** One row per conversation, newest first: the last message and the unread count. */
+    private fun threads(): List<Map<String, Any>> {
+        requireSms()
+        val byThread = LinkedHashMap<Long, MutableMap<String, Any>>()
+        contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(
+                Telephony.Sms.THREAD_ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.READ,
+                Telephony.Sms.SUBSCRIPTION_ID,
+            ),
+            null,
+            null,
+            Telephony.Sms.DATE + " DESC",
+        )?.use { c ->
+            var scanned = 0
+            while (c.moveToNext() && scanned < 5000) {
+                scanned++
+                val threadId = c.getLong(0)
+                val type = c.getInt(4)
+                val unread = type == Telephony.Sms.MESSAGE_TYPE_INBOX && c.getInt(5) == 0
+                val row = byThread[threadId]
+                if (row == null) {
+                    byThread[threadId] = mutableMapOf(
+                        "threadId" to threadId,
+                        "address" to (c.getString(1) ?: ""),
+                        "body" to (c.getString(2) ?: ""),
+                        "ts" to c.getLong(3),
+                        "outgoing" to isOutgoing(type),
+                        "unread" to if (unread) 1 else 0,
+                        "subId" to c.getInt(6),
+                    )
+                } else if (unread) {
+                    row["unread"] = (row["unread"] as Int) + 1
+                }
+            }
+        }
+        return byThread.values.toList()
+    }
+
+    /** Up to 100 messages of one conversation older than [before], newest first. */
+    private fun thread(threadId: Long, address: String, before: Long): List<Map<String, Any>> {
+        requireSms()
+        val (selection, args) = if (threadId >= 0) {
+            "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.DATE} < ?" to
+                arrayOf(threadId.toString(), before.toString())
+        } else {
+            "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.DATE} < ?" to
+                arrayOf(address, before.toString())
+        }
+        val list = mutableListOf<Map<String, Any>>()
+        contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.THREAD_ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.SUBSCRIPTION_ID,
+            ),
+            selection,
+            args,
+            Telephony.Sms.DATE + " DESC",
+        )?.use { c ->
+            while (c.moveToNext() && list.size < 100) {
+                val type = c.getInt(5)
+                list.add(
+                    mapOf(
+                        "id" to c.getLong(0),
+                        "threadId" to c.getLong(1),
+                        "address" to (c.getString(2) ?: ""),
+                        "body" to (c.getString(3) ?: ""),
+                        "ts" to c.getLong(4),
+                        "outgoing" to isOutgoing(type),
+                        "status" to smsStatus(type),
+                        "subId" to c.getInt(6),
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    // MARK: SMS send status
+
+    private val sentAction = "app.trrn.trrn.SMS_SENT"
+    private val pendingParts = mutableMapOf<String, Int>()
+    private val failedRefs = mutableSetOf<String>()
+    private var sentReceiverRegistered = false
+
+    private val sentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val ref = intent.getStringExtra("ref") ?: return
+            if (resultCode != android.app.Activity.RESULT_OK) failedRefs.add(ref)
+            val left = (pendingParts[ref] ?: 1) - 1
+            if (left > 0) {
+                pendingParts[ref] = left
+                return
+            }
+            pendingParts.remove(ref)
+            val failed = failedRefs.remove(ref)
+            events?.success(mapOf("t" to "sms_status", "ref" to ref, "status" to if (failed) "failed" else "sent"))
+        }
+    }
+
+    private fun registerSentReceiver() {
+        if (sentReceiverRegistered) return
+        sentReceiverRegistered = true
+        val filter = IntentFilter(sentAction)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(sentReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(sentReceiver, filter)
+        }
+    }
+
+    private var sentRequest = 0
+
     private fun registerReceivers() {
         observeCallLog()
+        observeSms()
         watchSims()
         if (receiversRegistered) return
         receiversRegistered = true
@@ -466,7 +640,7 @@ class TrrnApplication : Application() {
     }
 
     @Suppress("DEPRECATION")
-    private fun sendSms(to: String, body: String, subId: Int): Boolean {
+    private fun sendSms(to: String, body: String, subId: Int, ref: String): Boolean {
         if (to.isBlank() || body.isBlank()) return false
         val sms: SmsManager = when {
             subId >= 0 && Build.VERSION.SDK_INT >= 31 ->
@@ -476,7 +650,20 @@ class TrrnApplication : Application() {
             else -> SmsManager.getDefault()
         }
         val parts = sms.divideMessage(body)
-        sms.sendMultipartTextMessage(to, null, parts, null, null)
+        var sent: ArrayList<android.app.PendingIntent>? = null
+        if (ref.isNotEmpty()) {
+            registerSentReceiver()
+            pendingParts[ref] = parts.size
+            sent = ArrayList(parts.indices.map {
+                android.app.PendingIntent.getBroadcast(
+                    this,
+                    sentRequest++,
+                    Intent(sentAction).setPackage(packageName).putExtra("ref", ref),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_ONE_SHOT,
+                )
+            })
+        }
+        sms.sendMultipartTextMessage(to, null, parts, sent, null)
         return true
     }
 
