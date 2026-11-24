@@ -11,22 +11,25 @@ class TrrnProtocol {
   static const String hello = 'hello'; // {pin, device, v}
   static const String answer = 'answer';
   static const String hangUp = 'hang_up';
-  static const String dial = 'dial'; // {number}
-  static const String sendSms = 'send_sms'; // {to, body}
+  static const String dial = 'dial'; // {number, subId?}
+  static const String sendSms = 'send_sms'; // {to, body, subId?}
   static const String speaker = 'speaker'; // {on}
   static const String contactsGet = 'contacts_get';
   static const String recentsGet = 'recents_get';
+  static const String simSettings = 'sim_settings'; // {settings}
 
   // Host -> client
   static const String welcome = 'welcome'; // {host, battery, call, number}
   static const String denied = 'denied'; // {reason}
-  static const String call = 'call'; // {state: ringing|active|idle, number}
-  static const String sms = 'sms'; // {from, body, ts}
+  // {state: ringing|active|idle, number, subId}
+  static const String call = 'call';
+  static const String sms = 'sms'; // {from, body, ts, subId}
   static const String status = 'status'; // {battery}
   static const String result = 'result'; // {cmd, ok, error?}
   static const String contacts = 'contacts'; // {list: [{name, numbers}]}
   // {list: [{id, number, name, type: incoming|outgoing|missed|rejected, ts, duration}]}
   static const String recents = 'recents';
+  static const String sims = 'sims'; // {list: [Sim], settings: SimSettings}
 
   static String encode(String type, [Map<String, Object?> fields = const {}]) =>
       jsonEncode({'t': type, ...fields});
@@ -51,12 +54,14 @@ class SmsMessage {
     required this.body,
     required this.time,
     this.outgoing = false,
+    this.subId = -1,
   });
 
   final String from;
   final String body;
   final DateTime time;
   final bool outgoing;
+  final int subId;
 }
 
 /// A contact from the SIM phone or this phone's address book.
@@ -85,6 +90,7 @@ class CallEntry {
     required this.type,
     required this.time,
     required this.duration,
+    this.subId = -1,
   });
 
   factory CallEntry.fromJson(Object? json) {
@@ -98,6 +104,7 @@ class CallEntry {
         (map['ts'] as num?)?.toInt() ?? 0,
       ),
       duration: (map['duration'] as num?)?.toInt() ?? 0,
+      subId: (map['subId'] as num?)?.toInt() ?? -1,
     );
   }
 
@@ -114,6 +121,9 @@ class CallEntry {
   /// Seconds.
   final int duration;
 
+  /// The SIM it was on, or -1 when unknown.
+  final int subId;
+
   bool get missed => type == 'missed';
 
   Map<String, Object?> toJson() => {
@@ -123,6 +133,7 @@ class CallEntry {
     'type': type,
     'ts': time.millisecondsSinceEpoch,
     'duration': duration,
+    'subId': subId,
   };
 }
 

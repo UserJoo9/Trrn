@@ -23,7 +23,10 @@ import android.os.PowerManager
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
+import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
 import android.telephony.SmsManager
 import android.telephony.TelephonyManager
 import io.flutter.embedding.engine.FlutterEngine
@@ -123,10 +126,17 @@ class TrrnApplication : Application() {
                     "requestIgnoreBatteryOptimizations" -> result.success(requestIgnoreBatteryOptimizations())
                     "answer" -> result.success(answer())
                     "hangUp" -> result.success(hangUp())
-                    "dial" -> result.success(dial(call.argument<String>("number") ?: ""))
-                    "sendSms" -> result.success(
-                        sendSms(call.argument<String>("to") ?: "", call.argument<String>("body") ?: "")
+                    "dial" -> result.success(
+                        dial(call.argument<String>("number") ?: "", call.argument<Int>("subId") ?: -1)
                     )
+                    "sendSms" -> result.success(
+                        sendSms(
+                            call.argument<String>("to") ?: "",
+                            call.argument<String>("body") ?: "",
+                            call.argument<Int>("subId") ?: -1,
+                        )
+                    )
+                    "sims" -> result.success(sims())
                     "setSpeaker" -> result.success(setSpeaker(call.argument<Boolean>("on") ?: false))
                     "battery" -> result.success(batteryLevel())
                     "contacts" -> result.success(contacts())
@@ -190,6 +200,7 @@ class TrrnApplication : Application() {
         }
         observeCallLog()
         val list = mutableListOf<Map<String, Any>>()
+        val accounts = subIdsByAccount()
         contentResolver.query(
             CallLog.Calls.CONTENT_URI.buildUpon().appendQueryParameter(CallLog.Calls.LIMIT_PARAM_KEY, "200").build(),
             arrayOf(
@@ -199,6 +210,7 @@ class TrrnApplication : Application() {
                 CallLog.Calls.TYPE,
                 CallLog.Calls.DATE,
                 CallLog.Calls.DURATION,
+                CallLog.Calls.PHONE_ACCOUNT_ID,
             ),
             null,
             null,
@@ -220,6 +232,7 @@ class TrrnApplication : Application() {
                         "type" to type,
                         "ts" to c.getLong(4),
                         "duration" to c.getLong(5),
+                        "subId" to (c.getString(6)?.let { accounts[it] ?: it.toIntOrNull() } ?: -1),
                     )
                 )
             }
@@ -227,8 +240,137 @@ class TrrnApplication : Application() {
         return list
     }
 
+    // MARK: SIMs
+
+    private val subscriptions: SubscriptionManager
+        get() = getSystemService(SubscriptionManager::class.java)
+
+    private var simsWatched = false
+
+    /** Active SIMs as [{subId, slot, carrier, name, number}]. */
+    @SuppressLint("MissingPermission", "HardwareIds")
+    private fun sims(): List<Map<String, Any>> {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("READ_PHONE_STATE not granted")
+        }
+        watchSims()
+        val list = subscriptions.activeSubscriptionInfoList ?: return emptyList()
+        return list.sortedBy { it.simSlotIndex }.map { info ->
+            val number = try {
+                if (Build.VERSION.SDK_INT >= 33) subscriptions.getPhoneNumber(info.subscriptionId)
+                else @Suppress("DEPRECATION") info.number ?: ""
+            } catch (e: SecurityException) {
+                ""
+            }
+            mapOf(
+                "subId" to info.subscriptionId,
+                "slot" to info.simSlotIndex,
+                "carrier" to (info.carrierName?.toString() ?: ""),
+                "name" to (info.displayName?.toString() ?: ""),
+                "number" to number,
+            )
+        }
+    }
+
+    /** Tells Dart when SIMs are added or removed, and listens to each SIM's calls. */
+    @SuppressLint("MissingPermission")
+    private fun watchSims() {
+        if (simsWatched) return
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        simsWatched = true
+        subscriptions.addOnSubscriptionsChangedListener(
+            mainExecutor,
+            object : SubscriptionManager.OnSubscriptionsChangedListener() {
+                override fun onSubscriptionsChanged() {
+                    registerCallCallbacks()
+                    events?.success(mapOf("t" to "sims_changed"))
+                }
+            },
+        )
+        registerCallCallbacks()
+    }
+
+    /** The PhoneAccountHandle Telecom uses for a SIM, to place a call on it. */
+    @SuppressLint("MissingPermission")
+    private fun accountFor(subId: Int): PhoneAccountHandle? {
+        if (subId < 0 || Build.VERSION.SDK_INT < 30) return null
+        val telephony = getSystemService(TelephonyManager::class.java)
+        return telecom.callCapablePhoneAccounts.firstOrNull {
+            telephony.getSubscriptionId(it) == subId
+        }
+    }
+
+    /** Maps the call log's PHONE_ACCOUNT_ID to a subscription id. */
+    @SuppressLint("MissingPermission")
+    private fun subIdsByAccount(): Map<String, Int> {
+        if (Build.VERSION.SDK_INT < 30) return emptyMap()
+        return try {
+            val telephony = getSystemService(TelephonyManager::class.java)
+            telecom.callCapablePhoneAccounts.associate { it.id to telephony.getSubscriptionId(it) }
+        } catch (e: SecurityException) {
+            emptyMap()
+        }
+    }
+
+    // MARK: Call state per SIM
+
+    private val callCallbacks = mutableMapOf<Int, TelephonyCallback>()
+    private var lastNumber = ""
+    private var lastNumberAt = 0L
+    private var pendingRingSub: Int? = null
+
+    private fun emitCall(state: String, subId: Int, number: String) {
+        events?.success(mapOf("t" to "call", "state" to state, "number" to number, "subId" to subId))
+    }
+
+    private fun recentNumber(): String =
+        if (System.currentTimeMillis() - lastNumberAt < 5000) lastNumber else ""
+
+    /** One call-state callback per SIM, so each call event says which SIM it is on. */
+    @SuppressLint("MissingPermission")
+    private fun registerCallCallbacks() {
+        if (Build.VERSION.SDK_INT < 31) return
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        val active = subscriptions.activeSubscriptionInfoList?.map { it.subscriptionId }?.toSet() ?: emptySet()
+        val telephony = getSystemService(TelephonyManager::class.java)
+        for (subId in callCallbacks.keys - active) {
+            telephony.unregisterTelephonyCallback(callCallbacks.remove(subId)!!)
+        }
+        for (subId in active - callCallbacks.keys) {
+            val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) {
+                    when (state) {
+                        TelephonyManager.CALL_STATE_RINGING -> {
+                            val number = recentNumber()
+                            if (number.isNotEmpty()) {
+                                emitCall("ringing", subId, number)
+                            } else {
+                                // The number comes in the PHONE_STATE broadcast; wait a little for it.
+                                pendingRingSub = subId
+                                mainHandler.postDelayed({
+                                    if (pendingRingSub == subId) {
+                                        pendingRingSub = null
+                                        emitCall("ringing", subId, "")
+                                    }
+                                }, 1500)
+                            }
+                        }
+                        TelephonyManager.CALL_STATE_OFFHOOK -> emitCall("active", subId, recentNumber())
+                        else -> {
+                            if (pendingRingSub == subId) pendingRingSub = null
+                            emitCall("idle", subId, "")
+                        }
+                    }
+                }
+            }
+            telephony.createForSubscriptionId(subId).registerTelephonyCallback(mainExecutor, callback)
+            callCallbacks[subId] = callback
+        }
+    }
+
     private fun registerReceivers() {
         observeCallLog()
+        watchSims()
         if (receiversRegistered) return
         receiversRegistered = true
         val callFilter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
@@ -253,8 +395,21 @@ class TrrnApplication : Application() {
             // Android sends this broadcast twice (with and without the number).
             @Suppress("DEPRECATION")
             val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+            if (number != null) {
+                lastNumber = number
+                lastNumberAt = System.currentTimeMillis()
+            }
+            if (callCallbacks.isNotEmpty()) {
+                // The per-SIM callbacks report the state; this only supplies the number.
+                val waiting = pendingRingSub
+                if (state == "ringing" && number != null && waiting != null) {
+                    pendingRingSub = null
+                    emitCall("ringing", waiting, number)
+                }
+                return
+            }
             if (state == "ringing" && number == null) return
-            events?.success(mapOf("t" to "call", "state" to state, "number" to (number ?: "")))
+            emitCall(state, subIdOf(intent), number ?: "")
         }
     }
 
@@ -265,10 +420,22 @@ class TrrnApplication : Application() {
             val from = parts[0].displayOriginatingAddress ?: ""
             val body = parts.joinToString("") { it.displayMessageBody ?: "" }
             events?.success(
-                mapOf("t" to "sms", "from" to from, "body" to body, "ts" to parts[0].timestampMillis)
+                mapOf(
+                    "t" to "sms",
+                    "from" to from,
+                    "body" to body,
+                    "ts" to parts[0].timestampMillis,
+                    "subId" to subIdOf(intent),
+                )
             )
         }
     }
+
+    private fun subIdOf(intent: Intent): Int =
+        intent.getIntExtra(
+            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+            intent.getIntExtra("subscription", -1),
+        )
 
     private val telecom: TelecomManager
         get() = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
@@ -289,19 +456,24 @@ class TrrnApplication : Application() {
 
     /** Places the call through Telecom, which works with no Trrn screen open. */
     @SuppressLint("MissingPermission")
-    private fun dial(number: String): Boolean {
+    private fun dial(number: String, subId: Int): Boolean {
         if (number.isBlank()) return false
-        telecom.placeCall(Uri.fromParts("tel", number, null), Bundle())
+        val extras = Bundle()
+        // Without a SIM, Android uses the default calling SIM (or asks).
+        accountFor(subId)?.let { extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it) }
+        telecom.placeCall(Uri.fromParts("tel", number, null), extras)
         return true
     }
 
     @Suppress("DEPRECATION")
-    private fun sendSms(to: String, body: String): Boolean {
+    private fun sendSms(to: String, body: String, subId: Int): Boolean {
         if (to.isBlank() || body.isBlank()) return false
-        val sms: SmsManager = if (Build.VERSION.SDK_INT >= 31) {
-            getSystemService(SmsManager::class.java)
-        } else {
-            SmsManager.getDefault()
+        val sms: SmsManager = when {
+            subId >= 0 && Build.VERSION.SDK_INT >= 31 ->
+                getSystemService(SmsManager::class.java).createForSubscriptionId(subId)
+            subId >= 0 -> SmsManager.getSmsManagerForSubscriptionId(subId)
+            Build.VERSION.SDK_INT >= 31 -> getSystemService(SmsManager::class.java)
+            else -> SmsManager.getDefault()
         }
         val parts = sms.divideMessage(body)
         sms.sendMultipartTextMessage(to, null, parts, null, null)

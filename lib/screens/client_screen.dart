@@ -9,6 +9,7 @@ import '../client_service.dart';
 import '../protocol.dart';
 import '../ui/glass.dart';
 import '../ui/phone_views.dart';
+import '../ui/sim_ui.dart';
 
 /// The screen on the phone the user carries.
 class ClientScreen extends StatefulWidget {
@@ -32,14 +33,18 @@ class _ClientScreenState extends State<ClientScreen> {
   List<RecentRow> get _rows {
     final groups = _client.recents.groups;
     final contacts = _client.contacts.merged();
-    if (!identical(_rowsFrom, groups) || !identical(_rowsContacts, contacts)) {
+    if (!identical(_rowsFrom, groups) ||
+        !identical(_rowsContacts, contacts) ||
+        !identical(_rowsSims, _client.sims)) {
       _rowsFrom = groups;
       _rowsContacts = contacts;
+      _rowsSims = _client.sims;
       _recentRows = [
         for (final g in groups)
           RecentRow(
             group: g,
             name: _client.nameForCall(g.latest),
+            sim: _client.simBadge(g.latest.subId),
             subtitle: switch (g.latest.type) {
               'outgoing' => 'مكالمة صادرة',
               'missed' => 'مكالمة فايتة',
@@ -53,6 +58,17 @@ class _ClientScreenState extends State<ClientScreen> {
   }
 
   Object? _rowsContacts;
+  Object? _rowsSims;
+
+  /// Calls a number, asking which SIM first when the settings say so.
+  Future<void> _dial(String number) async {
+    int? subId;
+    if (_client.askCallSim) {
+      subId = await pickSim(context, _client.sims, 'تتصل من أنهي خط؟');
+      if (subId == null) return;
+    }
+    _client.dial(number, subId: subId);
+  }
 
   @override
   void initState() {
@@ -101,10 +117,12 @@ class _ClientScreenState extends State<ClientScreen> {
             actions: [
               PopupMenuButton<String>(
                 onSelected: (v) {
+                  if (v == 'sims') showSimSettings(context, _client);
                   if (v == 'forget') _client.forget();
                   if (v == 'role') widget.onChangeRole();
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'sims', child: Text('الخطوط')),
                   PopupMenuItem(value: 'forget', child: Text('فك الربط')),
                   PopupMenuItem(
                     value: 'role',
@@ -132,17 +150,17 @@ class _ClientScreenState extends State<ClientScreen> {
                   0 => RecentsList(
                     rows: _rows,
                     enabled: _client.state == LinkState.connected,
-                    onDial: _client.dial,
+                    onDial: _dial,
                     onHide: _client.hideRecents,
                   ),
                   2 => PhoneKeypad(
                     enabled: _client.state == LinkState.connected,
-                    onDial: _client.dial,
+                    onDial: _dial,
                   ),
                   1 => ContactsList(
                     contacts: _client.contacts.merged(),
                     enabled: _client.state == LinkState.connected,
-                    onDial: _client.dial,
+                    onDial: _dial,
                   ),
                   _ => _InboxView(client: _client),
                 },
@@ -396,7 +414,13 @@ class _InboxView extends StatelessWidget {
         ),
       ),
     );
-    if (send == true) client.sendSms(toCtrl.text, bodyCtrl.text);
+    if (send != true || !context.mounted) return;
+    int? subId;
+    if (client.askSmsSim) {
+      subId = await pickSim(context, client.sims, 'تبعت من أنهي خط؟');
+      if (subId == null) return;
+    }
+    client.sendSms(toCtrl.text, bodyCtrl.text, subId: subId);
   }
 
   @override
@@ -432,7 +456,11 @@ class _InboxView extends StatelessWidget {
                     m.outgoing ? Icons.call_made : Icons.call_received,
                   ),
                   title: Text(
-                    m.outgoing ? 'إلى ${m.from}' : m.from,
+                    [
+                      m.outgoing ? 'إلى ${m.from}' : m.from,
+                      if (client.simBadge(m.subId).isNotEmpty)
+                        '· الخط ${client.simBadge(m.subId)}',
+                    ].join(' '),
                     textDirection: TextDirection.ltr,
                     textAlign: TextAlign.right,
                   ),
@@ -506,7 +534,11 @@ class _CallViewState extends State<_CallView> {
             const Icon(Icons.person, size: 96),
             const SizedBox(height: 16),
             Text(
-              c.callNumber.isEmpty ? 'رقم مجهول' : c.nameFor(c.callNumber),
+              [
+                c.callNumber.isEmpty ? 'رقم مجهول' : c.nameFor(c.callNumber),
+                if (c.simBadge(c.callSubId).isNotEmpty)
+                  '· الخط ${c.simBadge(c.callSubId)}',
+              ].join(' '),
               textDirection: TextDirection.ltr,
               style: Theme.of(context).textTheme.headlineLarge,
             ),

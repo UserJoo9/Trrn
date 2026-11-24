@@ -22,6 +22,7 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TrrnPhone") {
       ContactsBridge.register(with: registrar.messenger())
       CallKitController.shared.register(with: registrar.messenger())
+      SimSettingsBridge.register(with: registrar.messenger())
     }
   }
 }
@@ -750,6 +751,7 @@ final class RecentsModel: ObservableObject {
     let name: String
     let number: String
     let subtitle: String
+    let sim: String
     let missed: Bool
     let type: String
     let date: Date
@@ -777,6 +779,7 @@ final class RecentsModel: ObservableObject {
         name: g["name"] as? String ?? "",
         number: g["number"] as? String ?? "",
         subtitle: g["subtitle"] as? String ?? "",
+        sim: g["sim"] as? String ?? "",
         missed: g["missed"] as? Bool ?? false,
         type: g["type"] as? String ?? "",
         date: calls.first?.date ?? Date(),
@@ -848,7 +851,10 @@ struct RecentsView: View {
           .font(.body.weight(.semibold))
           .foregroundStyle(row.missed ? Color.red : Color.primary)
           .lineLimit(1)
-        Text(row.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 4) {
+          if !row.sim.isEmpty { SimBadge(text: row.sim) }
+          Text(row.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        }
       }
       Spacer(minLength: 4)
       Text(Self.relative(row.date)).font(.subheadline).foregroundStyle(.secondary)
@@ -993,6 +999,167 @@ final class RecentsPlatformView: GlassHost<RecentsView> {
       }
       result(nil)
     }
+  }
+}
+
+// MARK: SIMs
+
+/// The small "1" / "2" SIM badge iOS shows on a dual-SIM iPhone.
+struct SimBadge: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .font(.system(size: 10, weight: .bold))
+      .foregroundStyle(.secondary)
+      .frame(minWidth: 14, minHeight: 14)
+      .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary, lineWidth: 1))
+  }
+}
+
+final class SimSettingsModel: ObservableObject {
+  struct Sim: Identifiable {
+    let id: Int
+    let slot: Int
+    let label: String
+    let number: String
+  }
+
+  @Published var sims: [Sim] = []
+  @Published var relayCalls: [Int: Bool] = [:]
+  @Published var relaySms: [Int: Bool] = [:]
+  @Published var callSim = 0
+  @Published var smsSim = 0
+
+  var onChange: (([String: Any]) -> Void)?
+
+  func load(_ args: [String: Any]) {
+    sims = (args["sims"] as? [[String: Any]] ?? []).map { s in
+      let slot = (s["slot"] as? NSNumber)?.intValue ?? 0
+      let name = (s["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (s["carrier"] as? String ?? "")
+      return Sim(
+        id: (s["subId"] as? NSNumber)?.intValue ?? -1,
+        slot: slot,
+        label: name.isEmpty ? "الخط \(slot + 1)" : "الخط \(slot + 1) · \(name)",
+        number: s["number"] as? String ?? ""
+      )
+    }
+    let settings = args["settings"] as? [String: Any] ?? [:]
+    func flags(_ key: String) -> [Int: Bool] {
+      var out: [Int: Bool] = [:]
+      for (k, v) in settings[key] as? [String: Any] ?? [:] {
+        if let id = Int(k) { out[id] = (v as? Bool) ?? true }
+      }
+      return out
+    }
+    relayCalls = flags("relayCalls")
+    relaySms = flags("relaySms")
+    callSim = (settings["callSim"] as? NSNumber)?.intValue ?? 0
+    smsSim = (settings["smsSim"] as? NSNumber)?.intValue ?? 0
+  }
+
+  func binding(_ map: ReferenceWritableKeyPath<SimSettingsModel, [Int: Bool]>, _ id: Int) -> Binding<Bool> {
+    Binding(
+      get: { self[keyPath: map][id] ?? true },
+      set: { self[keyPath: map][id] = $0; self.changed() }
+    )
+  }
+
+  func choice(_ key: ReferenceWritableKeyPath<SimSettingsModel, Int>) -> Binding<Int> {
+    Binding(
+      get: { self[keyPath: key] },
+      set: { self[keyPath: key] = $0; self.changed() }
+    )
+  }
+
+  private func changed() {
+    onChange?([
+      "relayCalls": Dictionary(uniqueKeysWithValues: relayCalls.map { ("\($0.key)", $0.value) }),
+      "relaySms": Dictionary(uniqueKeysWithValues: relaySms.map { ("\($0.key)", $0.value) }),
+      "callSim": callSim,
+      "smsSim": smsSim,
+    ])
+  }
+}
+
+/// "الخطوط": a grouped settings list, like the iPhone's Cellular settings.
+struct SimSettingsView: View {
+  @ObservedObject var model: SimSettingsModel
+  let onDone: () -> Void
+
+  var body: some View {
+    NavigationView {
+      Form {
+        if model.sims.isEmpty {
+          Text("تليفون الخط مبعتش خطوطه لسه").foregroundStyle(.secondary)
+        }
+        ForEach(model.sims) { sim in
+          Section {
+            Toggle("المكالمات توصل هنا", isOn: model.binding(\.relayCalls, sim.id))
+            Toggle("الرسايل توصل هنا", isOn: model.binding(\.relaySms, sim.id))
+          } header: {
+            HStack(spacing: 6) {
+              SimBadge(text: "\(sim.slot + 1)")
+              Text(sim.label)
+            }
+          } footer: {
+            if !sim.number.isEmpty {
+              Text(sim.number).environment(\.layoutDirection, .leftToRight)
+            }
+          }
+        }
+        if !model.sims.isEmpty {
+          Section {
+            Picker("المكالمات الجديدة من", selection: model.choice(\.callSim)) { choices }
+            Picker("الرسايل الجديدة من", selection: model.choice(\.smsSim)) { choices }
+          } footer: {
+            Text("لو اخترت \"اسأل كل مرة\" الآيفون هيسألك من أنهي خط قبل كل مكالمة أو رسالة.")
+          }
+        }
+      }
+      .navigationTitle("الخطوط")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("تم", action: onDone)
+        }
+      }
+    }
+    .environment(\.layoutDirection, .rightToLeft)
+  }
+
+  @ViewBuilder private var choices: some View {
+    Text("الافتراضي").tag(0)
+    if model.sims.count > 1 { Text("اسأل كل مرة").tag(-1) }
+    ForEach(model.sims) { sim in Text(sim.label).tag(sim.id) }
+  }
+}
+
+/// "trrn/sims" `show {sims, settings}` presents [SimSettingsView]; each change
+/// is sent back as `changed {settings}`.
+enum SimSettingsBridge {
+  static func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/sims", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "show" else { return result(FlutterMethodNotImplemented) }
+      let model = SimSettingsModel()
+      model.load(call.arguments as? [String: Any] ?? [:])
+      model.onChange = { settings in channel.invokeMethod("changed", arguments: settings) }
+      var host: UIViewController?
+      let view = SimSettingsView(model: model) { host?.dismiss(animated: true) }
+      let controller = UIHostingController(rootView: view)
+      host = controller
+      guard let root = topController() else { return result(nil) }
+      root.present(controller, animated: true)
+      result(nil)
+    }
+  }
+
+  static func topController() -> UIViewController? {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
+    while let presented = top?.presentedViewController { top = presented }
+    return top
   }
 }
 

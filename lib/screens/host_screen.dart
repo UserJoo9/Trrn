@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../host_service.dart';
+import '../sims.dart';
 
 /// The SIM phone's screen: PIN, address, connected phones and a live log.
 class HostScreen extends StatefulWidget {
@@ -121,10 +122,11 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
                   subtitle: Text(_host.running ? 'شغال' : 'واقف'),
                 ),
               ),
+              _SimsCard(host: _host),
               const SizedBox(height: 8),
               const Text(
-                'في الديمو ده: سيب التطبيق مفتوح والشاشة شغالة. صوت المكالمة لسه على التليفون ده '
-                '(السماعة أو السبيكر أو سماعة بلوتوث) لحد ما قطعة الـESP32 توصل.',
+                'صوت المكالمة لسه على التليفون ده (السماعة أو السبيكر أو سماعة بلوتوث) '
+                'لحد ما قطعة الـESP32 توصل.',
               ),
               const SizedBox(height: 16),
               Text('السجل', style: text.titleMedium),
@@ -137,6 +139,94 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
           ),
         );
       },
+    );
+  }
+}
+
+/// Per-SIM settings: relay calls / SMS, and which SIM new calls and messages use.
+class _SimsCard extends StatelessWidget {
+  const _SimsCard({required this.host});
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = host.simSettings;
+    final sims = host.sims;
+    void save(void Function(SimSettings s) change) {
+      final next = SimSettings.fromJson(settings.toJson());
+      change(next);
+      host.updateSimSettings(next);
+    }
+
+    final choices = [
+      const DropdownMenuItem(value: SimChoice.system, child: Text('الافتراضي')),
+      if (sims.length > 1)
+        const DropdownMenuItem(
+          value: SimChoice.ask,
+          child: Text('اسأل كل مرة'),
+        ),
+      for (final sim in sims)
+        DropdownMenuItem(value: sim.subId, child: Text(sim.label)),
+    ];
+    int valid(int v) => choices.any((c) => c.value == v) ? v : SimChoice.system;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              title: Text(
+                'الخطوط',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              subtitle: sims.isEmpty
+                  ? const Text('مفيش شريحة شغالة، أو صلاحية التليفون ناقصة')
+                  : null,
+            ),
+            for (final sim in sims) ...[
+              ListTile(
+                leading: CircleAvatar(child: Text(sim.badge)),
+                title: Text(sim.label),
+                subtitle: sim.number.isEmpty
+                    ? null
+                    : Text(sim.number, textDirection: TextDirection.ltr),
+              ),
+              SwitchListTile(
+                title: const Text('ابعت المكالمات'),
+                value: settings.callsOn(sim.subId),
+                onChanged: (v) => save((s) => s.relayCalls[sim.subId] = v),
+              ),
+              SwitchListTile(
+                title: const Text('ابعت الرسايل'),
+                value: settings.smsOn(sim.subId),
+                onChanged: (v) => save((s) => s.relaySms[sim.subId] = v),
+              ),
+            ],
+            if (sims.isNotEmpty) ...[
+              ListTile(
+                title: const Text('المكالمات الجديدة من'),
+                subtitle: DropdownButton<int>(
+                  isExpanded: true,
+                  value: valid(settings.callSim),
+                  items: choices,
+                  onChanged: (v) => save((s) => s.callSim = v ?? 0),
+                ),
+              ),
+              ListTile(
+                title: const Text('الرسايل الجديدة من'),
+                subtitle: DropdownButton<int>(
+                  isExpanded: true,
+                  value: valid(settings.smsSim),
+                  items: choices,
+                  onChanged: (v) => save((s) => s.smsSim = v ?? 0),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

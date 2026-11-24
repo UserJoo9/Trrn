@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'protocol.dart';
+import 'sims.dart';
 
 /// Runs on the SIM phone (Android). Listens for call and SMS events from the
 /// native side and serves them to paired clients over a local WebSocket.
@@ -42,6 +44,12 @@ class HostService extends ChangeNotifier {
   /// gets the current call state in its welcome message.
   Map<String, Object?>? _lastCall;
 
+  /// The latest call event per SIM; the clients see the busiest one.
+  final Map<int, Map<String, Object?>> _callBySub = {};
+
+  List<Sim> sims = [];
+  SimSettings simSettings = SimSettings();
+
   int get clientCount => _clients.length;
   Iterable<String> get clientNames => _clientNames.values;
 
@@ -60,6 +68,11 @@ class HostService extends ChangeNotifier {
           await _methods.invokeMethod<String>('deviceName') ?? deviceName;
 
       await refreshPermissions();
+      final savedSims = prefs.getString('sim_settings');
+      if (savedSims != null) {
+        simSettings = SimSettings.fromJson(jsonDecode(savedSims));
+      }
+      await _refreshSims();
       // Keep the process (and this server) alive when the UI is closed.
       await _methods.invokeMethod('startService');
 
@@ -113,6 +126,7 @@ class HostService extends ChangeNotifier {
     _server = null;
     running = false;
     _lastCall = null;
+    _callBySub.clear();
     try {
       await _methods.invokeMethod('stopService');
     } on PlatformException {
@@ -181,10 +195,12 @@ class HostService extends ChangeNotifier {
                 'battery': await _battery(),
                 'call': _lastCall?['state'] ?? 'idle',
                 'number': _lastCall?['number'] ?? '',
+                'subId': _lastCall?['subId'] ?? -1,
               }),
             );
             _log('اتوصل: ${_clientNames[ws]}');
             notifyListeners();
+            _sendSims(ws);
             await _sendContacts(ws);
             await _sendRecents(ws);
           } else {
@@ -219,10 +235,21 @@ class HostService extends ChangeNotifier {
         method = 'hangUp';
       case TrrnProtocol.dial:
         method = 'dial';
-        args = {'number': msg['number']};
+        args = {
+          'number': msg['number'],
+          'subId': _simFor(msg['subId'], simSettings.callSim),
+        };
+        _dialed = '${msg['number'] ?? ''}';
       case TrrnProtocol.sendSms:
         method = 'sendSms';
-        args = {'to': msg['to'], 'body': msg['body']};
+        args = {
+          'to': msg['to'],
+          'body': msg['body'],
+          'subId': _simFor(msg['subId'], simSettings.smsSim),
+        };
+      case TrrnProtocol.simSettings:
+        await updateSimSettings(SimSettings.fromJson(msg['settings']));
+        return;
       case TrrnProtocol.speaker:
         method = 'setSpeaker';
         args = {'on': msg['on'] == true};
@@ -262,13 +289,92 @@ class HostService extends ChangeNotifier {
       }
       return;
     }
+    if (type == 'sims_changed') {
+      _refreshSims().then((_) {
+        for (final ws in _clients.toList()) {
+          _sendSims(ws);
+        }
+      });
+      return;
+    }
+    final subId = (fields['subId'] as num?)?.toInt() ?? -1;
     if (type == TrrnProtocol.call) {
-      _lastCall = fields['state'] == 'idle' ? null : Map.of(fields);
-      _log('مكالمة: ${fields['state']} ${fields['number']}');
+      if (!simSettings.callsOn(subId)) return;
+      _onCallEvent(subId, fields);
+      return;
     } else if (type == TrrnProtocol.sms) {
+      if (!simSettings.smsOn(subId)) return;
       _log('رسالة من ${fields['from']}');
     }
     _broadcastToClients(TrrnProtocol.encode(type, fields));
+  }
+
+  String _dialed = '';
+
+  /// Combines the per-SIM call states into the one the clients see: an
+  /// active call wins over a ringing one, which wins over idle.
+  void _onCallEvent(int subId, Map<String, Object?> fields) {
+    _callBySub[subId] = fields;
+    Map<String, Object?>? pick(String state) =>
+        _callBySub.values.where((f) => f['state'] == state).firstOrNull;
+    final busiest = pick('active') ?? pick('ringing');
+    final next = busiest == null ? null : Map.of(busiest);
+    if (next != null && '${next['number'] ?? ''}'.isEmpty) {
+      // Keep the number from ringing, or the one the iPhone dialed.
+      final known = '${_lastCall?['number'] ?? ''}';
+      next['number'] = known.isNotEmpty ? known : _dialed;
+    }
+    if (next == null) _dialed = '';
+    final before = _lastCall;
+    _lastCall = next;
+    final changed =
+        before?['state'] != next?['state'] ||
+        before?['number'] != next?['number'] ||
+        before?['subId'] != next?['subId'];
+    if (!changed) return;
+    final out = next ?? {'state': 'idle', 'number': '', 'subId': subId};
+    _log('مكالمة: ${out['state']} ${out['number']}');
+    _broadcastToClients(TrrnProtocol.encode(TrrnProtocol.call, out));
+  }
+
+  /// The SIM to use: the one the client picked, else the default setting
+  /// (a positive subscription id), else -1 for Android's default.
+  int _simFor(Object? requested, int setting) {
+    final picked = (requested as num?)?.toInt();
+    if (picked != null && picked > 0) return picked;
+    return setting > 0 ? setting : -1;
+  }
+
+  Future<void> _refreshSims() async {
+    try {
+      final list = await _methods.invokeListMethod<Object?>('sims') ?? [];
+      sims = [for (final s in list) Sim.fromJson(s)];
+    } on PlatformException catch (e) {
+      _log('الخطوط: ${e.message}');
+    }
+    notifyListeners();
+  }
+
+  void _sendSims(WebSocket ws) {
+    ws.add(
+      TrrnProtocol.encode(TrrnProtocol.sims, {
+        'list': [for (final s in sims) s.toJson()],
+        'settings': simSettings.toJson(),
+      }),
+    );
+  }
+
+  /// Saves new SIM settings (from this screen or a client) and tells every
+  /// client, with the call log filtered again.
+  Future<void> updateSimSettings(SimSettings settings) async {
+    simSettings = settings;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('sim_settings', jsonEncode(settings.toJson()));
+    notifyListeners();
+    for (final ws in _clients.toList()) {
+      _sendSims(ws);
+      await _sendRecents(ws);
+    }
   }
 
   /// Sends this phone's contacts to one client. Skipped quietly without the
@@ -286,7 +392,13 @@ class HostService extends ChangeNotifier {
   Future<void> _sendRecents(WebSocket ws) async {
     try {
       final list = await _methods.invokeListMethod<Object?>('recents') ?? [];
-      ws.add(TrrnProtocol.encode(TrrnProtocol.recents, {'list': list}));
+      final shown = [
+        for (final c in list)
+          if (c is! Map ||
+              simSettings.callsOn((c['subId'] as num?)?.toInt() ?? -1))
+            c,
+      ];
+      ws.add(TrrnProtocol.encode(TrrnProtocol.recents, {'list': shown}));
     } on PlatformException catch (e) {
       _log('سجل المكالمات: ${e.message}');
     }

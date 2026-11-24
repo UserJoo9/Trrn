@@ -39,6 +39,7 @@ dependencies:
   bonsoir: ^7.1.6
   shared_preferences: ^2.5.6
   wakelock_plus: ^1.8.2
+  cupertino_ui: ^1.1.7
 
 dev_dependencies:
   flutter_test:

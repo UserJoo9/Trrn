@@ -358,17 +358,22 @@ class RecentRow {
     required this.group,
     required this.name,
     required this.subtitle,
+    this.sim = '',
   });
 
   final RecentGroup group;
   final String name;
   final String subtitle;
 
+  /// The SIM badge ("1", "2"), empty with one SIM.
+  final String sim;
+
   Map<String, Object?> toJson() => {
     'ids': group.ids,
     'name': name,
     'number': group.number,
     'subtitle': subtitle,
+    'sim': sim,
     'missed': group.missed,
     'type': group.latest.type,
     'calls': [
@@ -522,7 +527,11 @@ class _RecentsListState extends State<RecentsList> {
                           g.count > 1 ? '${r.name} (${g.count})' : r.name,
                           style: g.missed ? TextStyle(color: error) : null,
                         ),
-                        subtitle: Text(r.subtitle),
+                        subtitle: Text(
+                          r.sim.isEmpty
+                              ? r.subtitle
+                              : 'الخط ${r.sim} · ${r.subtitle}',
+                        ),
                         trailing: Text(_relative(g.latest.time)),
                         enabled: true,
                         onTap: widget.enabled

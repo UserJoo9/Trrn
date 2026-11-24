@@ -10,6 +10,7 @@ import 'callkit.dart';
 import 'contact_book.dart';
 import 'protocol.dart';
 import 'recents.dart';
+import 'sims.dart';
 
 enum LinkState { idle, searching, connecting, connected, wrongPin }
 
@@ -38,6 +39,13 @@ class ClientService extends ChangeNotifier {
   final Map<String, FoundHost> found = {};
   final ContactBook contacts = ContactBook();
   final RecentsBook recents = RecentsBook();
+
+  /// The SIM phone's SIMs and their settings.
+  List<Sim> sims = [];
+  SimSettings simSettings = SimSettings();
+
+  /// The SIM the current call is on, or -1.
+  int callSubId = -1;
   late final CallKit _callKit = CallKit(
     onAnswer: answer,
     onEnd: () {
@@ -184,13 +192,20 @@ class ClientService extends ChangeNotifier {
         state = LinkState.connected;
         hostName = '${msg['host'] ?? ''}';
         hostBattery = (msg['battery'] as num?)?.toInt() ?? -1;
+        callSubId = (msg['subId'] as num?)?.toInt() ?? -1;
         _applyCall(msg['call'], '${msg['number'] ?? ''}');
       case TrrnProtocol.denied:
         state = LinkState.wrongPin;
         _wantConnected = false;
       case TrrnProtocol.status:
         hostBattery = (msg['battery'] as num?)?.toInt() ?? hostBattery;
+      case TrrnProtocol.sims:
+        sims = [
+          for (final s in (msg['list'] as List?) ?? const []) Sim.fromJson(s),
+        ];
+        simSettings = SimSettings.fromJson(msg['settings']);
       case TrrnProtocol.call:
+        callSubId = (msg['subId'] as num?)?.toInt() ?? -1;
         _applyCall(msg['state'], '${msg['number'] ?? ''}');
       case TrrnProtocol.contacts:
         contacts.setHost((msg['list'] as List?) ?? const []);
@@ -205,6 +220,7 @@ class ClientService extends ChangeNotifier {
             time: DateTime.fromMillisecondsSinceEpoch(
               (msg['ts'] as num?)?.toInt() ?? 0,
             ),
+            subId: (msg['subId'] as num?)?.toInt() ?? -1,
           ),
         );
       case TrrnProtocol.result:
@@ -270,10 +286,30 @@ class ClientService extends ChangeNotifier {
   void answer() => _send(TrrnProtocol.answer);
   void hangUp() => _send(TrrnProtocol.hangUp);
 
-  void dial(String number) {
+  /// The SIM's short badge ("1", "2") when the SIM phone has more than one
+  /// SIM, else empty.
+  String simBadge(int subId) {
+    if (sims.length < 2) return '';
+    return sims.where((s) => s.subId == subId).firstOrNull?.badge ?? '';
+  }
+
+  /// Whether to ask which SIM before a new call / message.
+  bool get askCallSim =>
+      sims.length > 1 && simSettings.callSim == SimChoice.ask;
+  bool get askSmsSim => sims.length > 1 && simSettings.smsSim == SimChoice.ask;
+
+  /// Changes the SIM settings on the SIM phone.
+  void updateSimSettings(SimSettings settings) {
+    simSettings = settings;
+    _send(TrrnProtocol.simSettings, {'settings': settings.toJson()});
+    notifyListeners();
+  }
+
+  void dial(String number, {int? subId}) {
     if (number.trim().isEmpty) return;
     callNumber = number.trim();
-    _send(TrrnProtocol.dial, {'number': callNumber});
+    callSubId = subId ?? -1;
+    _send(TrrnProtocol.dial, {'number': callNumber, 'subId': ?subId});
     _callKit.outgoing(callNumber, contacts.nameFor(callNumber));
   }
 
@@ -283,9 +319,13 @@ class ClientService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void sendSms(String to, String body) {
+  void sendSms(String to, String body, {int? subId}) {
     if (to.trim().isEmpty || body.trim().isEmpty) return;
-    _send(TrrnProtocol.sendSms, {'to': to.trim(), 'body': body});
+    _send(TrrnProtocol.sendSms, {
+      'to': to.trim(),
+      'body': body,
+      'subId': ?subId,
+    });
     inbox.insert(
       0,
       SmsMessage(
