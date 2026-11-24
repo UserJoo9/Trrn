@@ -147,8 +147,20 @@ class HostService extends ChangeNotifier {
     final missing = await _methods.invokeListMethod<String>(
       'missingPermissions',
     );
+    final before = missingPermissions.length;
     missingPermissions = (missing ?? []).map((p) => p.split('.').last).toList();
     notifyListeners();
+    // Newly granted permissions: read the SIMs and resend what the clients
+    // could not get before (contacts, call log, SMS).
+    if (running && missingPermissions.length < before) {
+      await _refreshSims();
+      for (final ws in _clients.toList()) {
+        _sendSims(ws);
+        await _sendContacts(ws);
+        await _sendRecents(ws);
+        await _sendThreads(ws);
+      }
+    }
   }
 
   Future<void> resetPin() async {
