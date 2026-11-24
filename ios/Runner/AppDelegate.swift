@@ -107,6 +107,7 @@ final class VoiceEngine {
   private var queued = 0
   private var wanted = false
   private var sessionActive = false
+  private var captureMic = false
 
   func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "trrn/voice", binaryMessenger: messenger)
@@ -115,7 +116,8 @@ final class VoiceEngine {
       guard let self else { return result(nil) }
       switch call.method {
       case "start":
-        print("[TrrnVoice] start requested")
+        self.captureMic = (call.arguments as? [String: Any])?["mic"] as? Bool ?? false
+        print("[TrrnVoice] start requested, mic=\(self.captureMic)")
         self.wanted = true
         self.retries = 0
         self.startIfReady()
@@ -168,50 +170,72 @@ final class VoiceEngine {
       }
     }
     let engine = AVAudioEngine()
-    let input = engine.inputNode
-    try? input.setVoiceProcessingEnabled(true)
     let player = AVAudioPlayerNode()
     engine.attach(player)
     engine.connect(player, to: engine.mainMixerNode, format: playFormat)
 
-    let inputFormat = input.outputFormat(forBus: 0)
-    // While CallKit is still switching routes the hardware can report an empty
-    // format; installing a tap with it crashes, so wait and try again.
-    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-      print("[TrrnVoice] input not ready (\(inputFormat)), retrying")
-      retryLater()
-      return
+    // The microphone is only captured when the SIM phone can put it into the
+    // call (the ESP32 board). Touching the input node (and voice processing)
+    // makes CallKit's route reconfigure the engine again and again.
+    var inputFormat: AVAudioFormat?
+    if captureMic {
+      let input = engine.inputNode
+      let format = input.outputFormat(forBus: 0)
+      // While CallKit is still switching routes the hardware can report an
+      // empty format; installing a tap with it crashes, so wait and retry.
+      guard format.sampleRate > 0, format.channelCount > 0 else {
+        print("[TrrnVoice] input not ready (\(format)), retrying")
+        retryLater()
+        return
+      }
+      converter = AVAudioConverter(from: format, to: micFormat)
+      input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 50), format: format) { [weak self] buffer, _ in
+        self?.capture(buffer)
+      }
+      inputFormat = format
     }
-    converter = AVAudioConverter(from: inputFormat, to: micFormat)
-    input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputFormat.sampleRate / 50), format: inputFormat) { [weak self] buffer, _ in
-      self?.capture(buffer)
-    }
-    // A route or format change (CallKit moving audio to the earpiece, a
-    // headset) stops the engine; build it again.
+    // A route change can stop the engine; if it did, build it again.
     configObserver = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
     ) { [weak self] _ in
-      print("[TrrnVoice] engine configuration changed, restarting")
-      self?.stopEngine()
-      self?.retryLater()
+      guard let self, let engine = self.engine else { return }
+      print("[TrrnVoice] engine configuration changed, running=\(engine.isRunning)")
+      if !engine.isRunning {
+        self.stopEngine()
+        self.retryLater()
+      }
     }
     do {
       try engine.start()
       player.play()
       self.engine = engine
       self.player = player
-      print("[TrrnVoice] engine running=\(engine.isRunning), input \(inputFormat), output \(engine.outputNode.outputFormat(forBus: 0))")
+      beep(player)
+      print("[TrrnVoice] engine running=\(engine.isRunning), mic=\(inputFormat != nil), output \(engine.outputNode.outputFormat(forBus: 0)), route \(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue))")
       if !engine.isRunning {
         stopEngine()
         retryLater()
       }
     } catch {
       print("[TrrnVoice] engine start failed: \(error)")
-      input.removeTap(onBus: 0)
+      if captureMic { engine.inputNode.removeTap(onBus: 0) }
       if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
       configObserver = nil
       retryLater()
     }
+  }
+
+  /// A short soft tone when call audio starts, so the user can tell the
+  /// iPhone side plays even before the other person speaks.
+  private func beep(_ player: AVAudioPlayerNode) {
+    let count = AVAudioFrameCount(VoiceEngine.sampleRate * 0.25)
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: count) else { return }
+    buffer.frameLength = count
+    let out = buffer.floatChannelData![0]
+    for i in 0..<Int(count) {
+      out[i] = 0.2 * sin(Float(i) * 2 * .pi * 660 / Float(VoiceEngine.sampleRate))
+    }
+    player.scheduleBuffer(buffer, completionHandler: nil)
   }
 
   private func restart() {
@@ -234,7 +258,7 @@ final class VoiceEngine {
     if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
     configObserver = nil
     guard let engine else { return }
-    engine.inputNode.removeTap(onBus: 0)
+    if converter != nil { engine.inputNode.removeTap(onBus: 0) }
     player?.stop()
     engine.stop()
     self.engine = nil

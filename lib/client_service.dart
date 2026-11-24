@@ -315,7 +315,7 @@ class ClientService extends ChangeNotifier {
   /// an active call's audio.
   void _syncVoice() {
     if (audioStreaming && call == CallState.active) {
-      _voice.start();
+      _voice.start(mic: audioUplink);
     } else {
       _voice.stop();
     }

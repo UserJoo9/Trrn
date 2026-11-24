@@ -23,12 +23,14 @@ class Voice {
   bool _running = false;
   bool get running => _running;
 
-  Future<void> start() async {
+  /// Starts playback, and the microphone when [mic] (only when the SIM
+  /// phone can put it into the call).
+  Future<void> start({bool mic = false}) async {
     if (_running) return;
     debugPrint('[TrrnVoice] Dart start');
     _running = true;
     try {
-      await _channel.invokeMethod('start');
+      await _channel.invokeMethod('start', {'mic': mic});
     } on PlatformException {
       _running = false;
     }
