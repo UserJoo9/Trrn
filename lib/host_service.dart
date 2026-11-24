@@ -74,6 +74,7 @@ class HostService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       pin = prefs.getString('host_pin') ?? _newPin();
+      pairedDevices = prefs.getStringList('paired_devices') ?? [];
       await prefs.setString('host_pin', pin);
       deviceName =
           await _methods.invokeMethod<String>('deviceName') ?? deviceName;
@@ -183,6 +184,28 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  /// Phones that paired with this one (their device names), kept until the
+  /// user unpairs. While there is one, the pairing code is not shown.
+  List<String> pairedDevices = [];
+
+  Future<void> _rememberPaired(String name) async {
+    if (pairedDevices.contains(name)) return;
+    pairedDevices = [...pairedDevices, name];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('paired_devices', pairedDevices);
+    notifyListeners();
+  }
+
+  /// Forgets every paired phone and makes a new pairing code, so an old phone
+  /// cannot connect again and the code shows for pairing another one.
+  Future<void> unpairAll() async {
+    pairedDevices = [];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('paired_devices');
+    _log('اتلغى الربط');
+    await resetPin();
+  }
+
   Future<void> resetPin() async {
     pin = _newPin();
     final prefs = await SharedPreferences.getInstance();
@@ -224,6 +247,7 @@ class HostService extends ChangeNotifier {
             authTimer.cancel();
             _clients.add(ws);
             _clientNames[ws] = '${msg['device'] ?? 'جهاز'}';
+            _rememberPaired(_clientNames[ws]!);
             ws.add(
               TrrnProtocol.encode(TrrnProtocol.welcome, {
                 'host': deviceName,
@@ -298,6 +322,9 @@ class HostService extends ChangeNotifier {
       case TrrnProtocol.hold:
         method = 'hold';
         args = {'on': msg['on'] == true};
+      case TrrnProtocol.unpair:
+        await unpairAll();
+        return;
       case TrrnProtocol.audioSettings:
         await setAudioMethod('${msg['method'] ?? 'none'}');
         return;

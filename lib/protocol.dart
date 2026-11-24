@@ -20,6 +20,7 @@ class TrrnProtocol {
   static const String threadsGet = 'threads_get';
   static const String audioSettings = 'audio_settings'; // {method}
   static const String dtmf = 'dtmf'; // {digit}
+  static const String unpair = 'unpair'; // the client forgets this host
   static const String mute = 'mute'; // {on}
   static const String hold = 'hold'; // {on}
   // {threadId, address, before?}: 100 messages older than before (ms).

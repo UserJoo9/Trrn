@@ -203,11 +203,103 @@ class _StatusCard extends StatelessWidget {
   const _StatusCard({required this.host});
   final HostService host;
 
+  Future<void> _unpair(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.link_off),
+        title: const Text('إلغاء الربط؟'),
+        content: Text(
+          'التليفون ده هينسى ${host.pairedDevices.join('، ')} ويعمل كود ربط جديد. '
+          'علشان ترجع تربطه لازم تدخل الكود الجديد عليه.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('رجوع'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('إلغاء الربط'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await host.unpairAll();
+  }
+
+  Widget _paired(BuildContext context, bool connected) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card.filled(
+      color: scheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  connected ? Icons.link : Icons.link_off,
+                  color: scheme.onPrimaryContainer,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'مربوط بـ ${host.pairedDevices.join('، ')}',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                      Text(
+                        connected ? 'متوصل دلوقتي' : 'مش متوصل دلوقتي',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onPrimaryContainer.withValues(
+                            alpha: 0.8,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Chip(
+                  avatar: Icon(
+                    Icons.circle,
+                    size: 10,
+                    color: host.running ? Colors.green : scheme.error,
+                  ),
+                  label: Text(host.running ? 'شغال' : 'واقف'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: () => _unpair(context),
+                icon: const Icon(Icons.link_off),
+                label: const Text('إلغاء الربط'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final connected = host.clientCount > 0;
+    // With a paired phone the code is hidden; it comes back after unpairing.
+    if (host.pairedDevices.isNotEmpty) {
+      return _paired(context, connected);
+    }
     return Card.filled(
       color: scheme.primaryContainer,
       child: Padding(

@@ -159,6 +159,9 @@ class ClientService extends ChangeNotifier {
   }
 
   Future<void> forget() async {
+    // Tell the SIM phone, so it forgets this phone and shows its code again.
+    _send(TrrnProtocol.unpair);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
     _wantConnected = false;
     _retry?.cancel();
     await _sub?.cancel();
