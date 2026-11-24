@@ -8,6 +8,7 @@ import '../callkit.dart';
 import '../client_service.dart';
 import '../protocol.dart';
 import '../ui/glass.dart';
+import '../ui/phone_views.dart';
 
 /// The screen on the phone the user carries.
 class ClientScreen extends StatefulWidget {
@@ -87,9 +88,18 @@ class _ClientScreenState extends State<ClientScreen> {
                   ],
                 ),
               Expanded(
-                child: _tab == 0
-                    ? _DialView(client: _client)
-                    : _InboxView(client: _client),
+                child: switch (_tab) {
+                  0 => PhoneKeypad(
+                    enabled: _client.state == LinkState.connected,
+                    onDial: _client.dial,
+                  ),
+                  1 => ContactsList(
+                    contacts: _client.contacts.merged(),
+                    enabled: _client.state == LinkState.connected,
+                    onDial: _client.dial,
+                  ),
+                  _ => _InboxView(client: _client),
+                },
               ),
             ],
           ),
@@ -98,9 +108,14 @@ class _ClientScreenState extends State<ClientScreen> {
             onSelected: (i) => setState(() => _tab = i),
             items: [
               const GlassTabItem(
-                label: 'اتصال',
+                label: 'الأرقام',
                 symbol: 'circle.grid.3x3.fill',
                 icon: Icons.dialpad,
+              ),
+              const GlassTabItem(
+                label: 'جهات الاتصال',
+                symbol: 'person.crop.circle.fill',
+                icon: Icons.contacts_outlined,
               ),
               GlassTabItem(
                 label: 'الرسايل',
@@ -273,58 +288,6 @@ class _PairingViewState extends State<_PairingView> {
               }
             },
             child: const Text('كمّل'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DialView extends StatefulWidget {
-  const _DialView({required this.client});
-  final ClientService client;
-
-  @override
-  State<_DialView> createState() => _DialViewState();
-}
-
-class _DialViewState extends State<_DialView> {
-  final _number = TextEditingController();
-
-  @override
-  void dispose() {
-    _number.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final connected = widget.client.state == LinkState.connected;
-    final inset = MediaQuery.paddingOf(context).bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + inset),
-      child: Column(
-        children: [
-          TextField(
-            controller: _number,
-            keyboardType: TextInputType.phone,
-            textAlign: TextAlign.center,
-            textDirection: TextDirection.ltr,
-            style: Theme.of(context).textTheme.headlineMedium,
-            decoration: const InputDecoration(hintText: 'رقم التليفون'),
-          ),
-          const SizedBox(height: 24),
-          GlassButton(
-            onTap: connected ? () => widget.client.dial(_number.text) : null,
-            icon: Icons.call,
-            symbol: 'phone.fill',
-            tint: GlassTint.green,
-            label: 'اتصل من تليفون الخط',
-          ),
-          const Spacer(),
-          const Text(
-            'في الديمو: المكالمة بتطلع من تليفون الخط، والصوت بيبقى عليه لحد ما قطعة الـESP32 توصل.',
-            textAlign: TextAlign.center,
           ),
         ],
       ),

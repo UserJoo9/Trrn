@@ -54,7 +54,31 @@ class ContactBook {
     return _phoneNames[key] ?? _hostNames[key] ?? number;
   }
 
+  /// Every contact from both phones, one entry per name, each number once.
+  /// Names follow [nameFor], so a number saved on both phones is listed under
+  /// this phone's name.
+  List<Contact> merged() => _merged ??= _merge();
+  List<Contact>? _merged;
+
+  List<Contact> _merge() {
+    final byName = <String, Map<String, String>>{};
+    for (final c in [...phone, ...host]) {
+      for (final n in c.numbers) {
+        final key = numberKey(n);
+        if (key.isEmpty) continue;
+        final name = nameFor(n);
+        byName.putIfAbsent(name, () => {}).putIfAbsent(key, () => n);
+      }
+    }
+    final list = [
+      for (final e in byName.entries) Contact(e.key, e.value.values.toList()),
+    ];
+    list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return list;
+  }
+
   void _index() {
+    _merged = null;
     _fill(_phoneNames, phone);
     _fill(_hostNames, host);
   }

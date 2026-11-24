@@ -253,11 +253,13 @@ enum TrrnGlass {
     let messenger = registrar.messenger()
     registrar.register(GlassFactory(messenger: messenger, kind: .tabBar), withId: "trrn/glass-tabbar")
     registrar.register(GlassFactory(messenger: messenger, kind: .button), withId: "trrn/glass-button")
+    registrar.register(GlassFactory(messenger: messenger, kind: .keypad), withId: "trrn/keypad")
+    registrar.register(GlassFactory(messenger: messenger, kind: .contacts), withId: "trrn/contacts-list")
   }
 }
 
 final class GlassFactory: NSObject, FlutterPlatformViewFactory {
-  enum Kind { case tabBar, button }
+  enum Kind { case tabBar, button, keypad, contacts }
 
   private let messenger: FlutterBinaryMessenger
   private let kind: Kind
@@ -278,6 +280,8 @@ final class GlassFactory: NSObject, FlutterPlatformViewFactory {
     switch kind {
     case .tabBar: return GlassTabBarPlatformView(params: params, channel: channel)
     case .button: return GlassButtonPlatformView(params: params, channel: channel)
+    case .keypad: return KeypadPlatformView(params: params, channel: channel)
+    case .contacts: return ContactsPlatformView(params: params, channel: channel)
     }
   }
 }
@@ -443,6 +447,268 @@ final class GlassButtonPlatformView: GlassHost<GlassButton> {
       channel.invokeMethod("tap", arguments: nil)
     }
     super.init(button)
+    channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "update", let params = call.arguments as? [String: Any] {
+        self?.model.update(params)
+      }
+      result(nil)
+    }
+  }
+}
+
+// MARK: Keypad
+
+final class KeypadModel: ObservableObject {
+  @Published var number = ""
+  @Published var enabled = true
+  @Published var bottomInset: CGFloat = 0
+
+  func update(_ params: [String: Any]) {
+    enabled = params["enabled"] as? Bool ?? true
+    bottomInset = CGFloat(params["bottomInset"] as? Double ?? 0)
+  }
+}
+
+/// The Phone app's keypad: number on top, 3x4 round glass keys, green call button.
+struct KeypadView: View {
+  @ObservedObject var model: KeypadModel
+  let onDial: (String) -> Void
+
+  private let keys: [(String, String)] = [
+    ("1", " "), ("2", "ABC"), ("3", "DEF"),
+    ("4", "GHI"), ("5", "JKL"), ("6", "MNO"),
+    ("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ"),
+    ("*", " "), ("0", "+"), ("#", " "),
+  ]
+  private let size: CGFloat = 78
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Spacer(minLength: 8)
+      Text(model.number.isEmpty ? " " : model.number)
+        .font(.system(size: model.number.count > 12 ? 32 : 40, weight: .regular))
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .frame(height: 56)
+      Spacer(minLength: 8)
+      LazyVGrid(
+        columns: Array(repeating: GridItem(.fixed(size), spacing: 24), count: 3),
+        spacing: 16
+      ) {
+        ForEach(keys, id: \.0) { key in keyButton(key.0, key.1) }
+      }
+      HStack(spacing: 24) {
+        Color.clear.frame(width: size, height: size)
+        Button { call() } label: {
+          Image(systemName: "phone.fill")
+            .font(.system(size: 30, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(GlassShape(round: true, tint: .green))
+        .disabled(!model.enabled || model.number.isEmpty)
+        .opacity(model.enabled ? 1 : 0.45)
+        Button { delete() } label: {
+          Image(systemName: "delete.left.fill")
+            .font(.system(size: 24))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(model.number.isEmpty ? 0 : 1)
+        .disabled(model.number.isEmpty)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in model.number = "" })
+      }
+      .padding(.top, 16)
+      Spacer(minLength: 8)
+      Color.clear.frame(height: model.bottomInset)
+    }
+    .environment(\.layoutDirection, .leftToRight)
+  }
+
+  private func keyButton(_ digit: String, _ letters: String) -> some View {
+    VStack(spacing: -2) {
+      Text(digit).font(.system(size: 34, weight: .regular))
+      Text(letters).font(.system(size: 10, weight: .bold)).kerning(1.5)
+        .foregroundStyle(.secondary)
+    }
+    .foregroundStyle(Color.primary)
+    .frame(width: size, height: size)
+    .contentShape(Circle())
+    .modifier(GlassShape(round: true, tint: nil))
+    .onTapGesture { press(digit) }
+    .onLongPressGesture(minimumDuration: 0.5) {
+      press(digit == "0" ? "+" : digit)
+    }
+  }
+
+  private func press(_ text: String) {
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    model.number += text
+  }
+
+  private func delete() {
+    if !model.number.isEmpty { model.number.removeLast() }
+  }
+
+  private func call() {
+    guard model.enabled, !model.number.isEmpty else { return }
+    onDial(model.number)
+  }
+}
+
+final class KeypadPlatformView: GlassHost<KeypadView> {
+  private let model = KeypadModel()
+
+  init(params: [String: Any], channel: FlutterMethodChannel) {
+    model.update(params)
+    let view = KeypadView(model: model) { number in
+      channel.invokeMethod("dial", arguments: number)
+    }
+    super.init(view)
+    channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "update", let params = call.arguments as? [String: Any] {
+        self?.model.update(params)
+      }
+      result(nil)
+    }
+  }
+}
+
+// MARK: Contacts list
+
+final class ContactsModel: ObservableObject {
+  struct Entry: Identifiable {
+    let id: Int
+    let name: String
+    let numbers: [String]
+  }
+
+  @Published var entries: [Entry] = []
+  @Published var enabled = true
+  @Published var bottomInset: CGFloat = 0
+
+  func update(_ params: [String: Any]) {
+    let raw = params["contacts"] as? [[String: Any]] ?? []
+    entries = raw.enumerated().map { index, item in
+      Entry(id: index, name: item["name"] as? String ?? "", numbers: item["numbers"] as? [String] ?? [])
+    }
+    enabled = params["enabled"] as? Bool ?? true
+    bottomInset = CGFloat(params["bottomInset"] as? Double ?? 0)
+  }
+}
+
+/// A searchable contacts list with letter sections; tapping a contact offers its numbers.
+struct ContactsListView: View {
+  @ObservedObject var model: ContactsModel
+  let onDial: (String) -> Void
+
+  @State private var query = ""
+  @State private var picked: ContactsModel.Entry?
+
+  private var sections: [(String, [ContactsModel.Entry])] {
+    let q = query.trimmingCharacters(in: .whitespaces)
+    let digits = q.filter(\.isNumber)
+    let filtered = q.isEmpty ? model.entries : model.entries.filter { entry in
+      entry.name.localizedCaseInsensitiveContains(q)
+        || (!digits.isEmpty && entry.numbers.contains { $0.filter(\.isNumber).contains(digits) })
+    }
+    let groups = Dictionary(grouping: filtered) { entry -> String in
+      guard let first = entry.name.first else { return "#" }
+      return first.isLetter ? String(first).uppercased() : "#"
+    }
+    return groups.keys
+      .sorted { a, b in
+        if a == "#" { return false }
+        if b == "#" { return true }
+        return a.localizedStandardCompare(b) == .orderedAscending
+      }
+      .map { key in (key, groups[key]!.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("بحث", text: $query)
+          .textFieldStyle(.plain)
+          .autocorrectionDisabled()
+        if !query.isEmpty {
+          Button { query = "" } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 40)
+      .modifier(GlassCapsule())
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+
+      if model.entries.isEmpty {
+        Spacer()
+        Text("مفيش أسماء لسه").foregroundStyle(.secondary)
+        Spacer()
+      } else {
+        List {
+          ForEach(sections, id: \.0) { section in
+            Section(header: Text(section.0)) {
+              ForEach(section.1) { entry in
+                Button { picked = entry } label: {
+                  Text(entry.name).foregroundStyle(Color.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .listRowBackground(Color.clear)
+              }
+            }
+          }
+          Color.clear.frame(height: model.bottomInset).listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .modifier(ClearListBackground())
+      }
+    }
+    .environment(\.layoutDirection, .rightToLeft)
+    .confirmationDialog(
+      picked?.name ?? "",
+      isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
+      titleVisibility: .visible
+    ) {
+      ForEach(picked?.numbers ?? [], id: \.self) { number in
+        Button("اتصل بـ \(number)") { onDial(number) }
+          .disabled(!model.enabled)
+      }
+      Button("إلغاء", role: .cancel) {}
+    }
+  }
+}
+
+struct ClearListBackground: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 16.0, *) {
+      content.scrollContentBackground(.hidden)
+    } else {
+      content
+    }
+  }
+}
+
+final class ContactsPlatformView: GlassHost<ContactsListView> {
+  private let model = ContactsModel()
+
+  init(params: [String: Any], channel: FlutterMethodChannel) {
+    model.update(params)
+    let view = ContactsListView(model: model) { number in
+      channel.invokeMethod("dial", arguments: number)
+    }
+    super.init(view)
     channel.setMethodCallHandler { [weak self] call, result in
       if call.method == "update", let params = call.arguments as? [String: Any] {
         self?.model.update(params)
