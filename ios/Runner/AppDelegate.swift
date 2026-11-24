@@ -236,7 +236,7 @@ final class GlassButtonPlatformView: GlassHost<GlassButton> {
 struct GlassCapsule: ViewModifier {
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
-      content.glassEffect(.regular.interactive(), in: .capsule)
+      content.glassEffect(.clear.interactive(), in: .capsule)
     } else {
       content.background(.ultraThinMaterial, in: Capsule())
     }
@@ -266,7 +266,7 @@ struct GlassShape: ViewModifier {
 
   @available(iOS 26.0, *)
   private var glass: Glass {
-    var glass = Glass.regular.interactive()
+    var glass = Glass.clear.interactive()
     if let tint { glass = glass.tint(tint) }
     return glass
   }
