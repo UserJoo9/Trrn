@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../callkit.dart';
 import '../client_service.dart';
 import '../protocol.dart';
 import '../ui/glass.dart';
@@ -48,7 +49,10 @@ class _ClientScreenState extends State<ClientScreen> {
             onChangeRole: widget.onChangeRole,
           );
         }
-        if (_client.call != CallState.idle) return _CallView(client: _client);
+        // On the iPhone the system call screen (CallKit) shows the call.
+        if (_client.call != CallState.idle && !CallKit.enabled) {
+          return _CallView(client: _client);
+        }
         return Scaffold(
           extendBody: useNativeGlass,
           appBar: AppBar(
@@ -483,7 +487,7 @@ class _CallViewState extends State<_CallView> {
             const Icon(Icons.person, size: 96),
             const SizedBox(height: 16),
             Text(
-              c.callNumber.isEmpty ? 'رقم مجهول' : c.callNumber,
+              c.callNumber.isEmpty ? 'رقم مجهول' : c.nameFor(c.callNumber),
               textDirection: TextDirection.ltr,
               style: Theme.of(context).textTheme.headlineLarge,
             ),

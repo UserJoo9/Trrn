@@ -1,3 +1,6 @@
+import AVFoundation
+import CallKit
+import Contacts
 import Flutter
 import SwiftUI
 import UIKit
@@ -16,7 +19,226 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TrrnGlass") {
       TrrnGlass.register(with: registrar)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TrrnPhone") {
+      ContactsBridge.register(with: registrar.messenger())
+      CallKitController.shared.register(with: registrar.messenger())
+    }
   }
+}
+
+// MARK: - Contacts on this iPhone
+
+/// "trrn/contacts" `list` returns [{name, numbers}] for every contact with a
+/// phone number, after asking for access the first time.
+enum ContactsBridge {
+  static func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/contacts", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "list" else { return result(FlutterMethodNotImplemented) }
+      let store = CNContactStore()
+      store.requestAccess(for: .contacts) { granted, error in
+        guard granted else {
+          DispatchQueue.main.async {
+            result(FlutterError(code: "denied", message: error?.localizedDescription, details: nil))
+          }
+          return
+        }
+        // Enumerating can be slow on big address books: keep it off the main thread.
+        DispatchQueue.global(qos: .userInitiated).async {
+          var list: [[String: Any]] = []
+          let keys: [CNKeyDescriptor] = [
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+            CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactOrganizationNameKey as CNKeyDescriptor,
+          ]
+          let request = CNContactFetchRequest(keysToFetch: keys)
+          do {
+            try store.enumerateContacts(with: request) { contact, _ in
+              let numbers = contact.phoneNumbers.map { $0.value.stringValue }
+              if numbers.isEmpty { return }
+              let name = CNContactFormatter.string(from: contact, style: .fullName)
+                ?? (contact.organizationName.isEmpty ? numbers[0] : contact.organizationName)
+              list.append(["name": name, "numbers": numbers])
+            }
+            DispatchQueue.main.async { result(list) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "failed", message: error.localizedDescription, details: nil))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// MARK: - CallKit
+
+/// Shows the SIM phone's calls in the iPhone's own call screen.
+///
+/// Dart -> native ("trrn/callkit"): incoming {number, name}, outgoing
+/// {number, name}, active, ended. Native -> Dart: answer, end (the user
+/// answered, declined or hung up in the call screen).
+///
+/// Call audio stays on the SIM phone for now, so the audio session is not
+/// configured for streaming; CallKit's activate/deactivate callbacks are
+/// handled but do nothing.
+final class CallKitController: NSObject, CXProviderDelegate {
+  static let shared = CallKitController()
+
+  private let provider: CXProvider
+  private let controller = CXCallController()
+  private var channel: FlutterMethodChannel?
+
+  private var current: UUID?
+  private var outgoing = false
+  private var connected = false
+
+  override init() {
+    let config = CXProviderConfiguration()
+    config.supportsVideo = false
+    config.includesCallsInRecents = true
+    config.maximumCallGroups = 1
+    config.maximumCallsPerCallGroup = 1
+    config.supportedHandleTypes = [.phoneNumber]
+    if let icon = UIImage(systemName: "simcard.fill") {
+      config.iconTemplateImageData = icon.pngData()
+    }
+    provider = CXProvider(configuration: config)
+    super.init()
+    provider.setDelegate(self, queue: nil)
+  }
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/callkit", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      let args = call.arguments as? [String: Any] ?? [:]
+      let number = args["number"] as? String ?? ""
+      let name = args["name"] as? String ?? ""
+      switch call.method {
+      case "incoming": self.reportIncoming(number: number, name: name, result: result)
+      case "outgoing": self.startOutgoing(number: number, name: name, result: result)
+      case "active":
+        self.hostActive()
+        result(nil)
+      case "ended":
+        self.hostEnded()
+        result(nil)
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func update(number: String, name: String) -> CXCallUpdate {
+    let update = CXCallUpdate()
+    update.remoteHandle = CXHandle(type: .phoneNumber, value: number)
+    update.localizedCallerName = name.isEmpty || name == number ? nil : name
+    update.hasVideo = false
+    update.supportsHolding = false
+    update.supportsGrouping = false
+    update.supportsUngrouping = false
+    update.supportsDTMF = false
+    return update
+  }
+
+  private func reportIncoming(number: String, name: String, result: @escaping FlutterResult) {
+    if current != nil { return result(nil) }
+    let uuid = UUID()
+    current = uuid
+    outgoing = false
+    connected = false
+    provider.reportNewIncomingCall(with: uuid, update: update(number: number, name: name)) { [weak self] error in
+      if let error {
+        if self?.current == uuid { self?.current = nil }
+        result(FlutterError(code: "callkit", message: error.localizedDescription, details: nil))
+      } else {
+        result(nil)
+      }
+    }
+  }
+
+  private func startOutgoing(number: String, name: String, result: @escaping FlutterResult) {
+    if current != nil { return result(nil) }
+    let uuid = UUID()
+    current = uuid
+    outgoing = true
+    connected = false
+    let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .phoneNumber, value: number))
+    action.isVideo = false
+    controller.request(CXTransaction(action: action)) { [weak self] error in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if let error {
+          if self.current == uuid { self.current = nil }
+          result(FlutterError(code: "callkit", message: error.localizedDescription, details: nil))
+          return
+        }
+        // Show the contact's name instead of the bare number.
+        self.provider.reportCall(with: uuid, updated: self.update(number: number, name: name))
+        result(nil)
+      }
+    }
+  }
+
+  /// The SIM phone's call went off-hook.
+  private func hostActive() {
+    guard let uuid = current, !connected else { return }
+    if outgoing {
+      provider.reportOutgoingCall(with: uuid, connectedAt: Date())
+      connected = true
+    } else {
+      // Answered on the SIM phone itself, not here.
+      provider.reportCall(with: uuid, endedAt: Date(), reason: .answeredElsewhere)
+      current = nil
+    }
+  }
+
+  /// The SIM phone's call ended.
+  private func hostEnded() {
+    guard let uuid = current else { return }
+    provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+    current = nil
+  }
+
+  // MARK: CXProviderDelegate
+
+  func providerDidReset(_ provider: CXProvider) {
+    current = nil
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+    provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+    action.fulfill()
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+    connected = true
+    channel?.invokeMethod("answer", arguments: nil)
+    action.fulfill()
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+    if current == action.callUUID { current = nil }
+    channel?.invokeMethod("end", arguments: nil)
+    action.fulfill()
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    // The microphone in use is the SIM phone's, so there is nothing to mute here yet.
+    action.fulfill()
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
+    action.fail()
+  }
+
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    // Audio stays on the SIM phone until the ESP32 relay exists.
+  }
+
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
 }
 
 // MARK: - Liquid Glass views shown inside Flutter

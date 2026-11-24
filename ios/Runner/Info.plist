@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSContactsUsageDescription</key>
+	<string>Trrn بيستخدم الأسماء اللي على الآيفون عشان يظهر اسم اللي بيتصل بيك بدل الرقم.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Trrn connects to your SIM phone on the same Wi-Fi or hotspot.</string>
 	<key>NSBonjourServices</key>

@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 
+import 'callkit.dart';
+import 'contact_book.dart';
 import 'protocol.dart';
 
 enum LinkState { idle, searching, connecting, connected, wrongPin }
@@ -33,6 +35,13 @@ class ClientService extends ChangeNotifier {
   String? lastError;
   final List<SmsMessage> inbox = [];
   final Map<String, FoundHost> found = {};
+  final ContactBook contacts = ContactBook();
+  late final CallKit _callKit = CallKit(
+    onAnswer: answer,
+    onEnd: () {
+      if (call != CallState.idle) hangUp();
+    },
+  );
 
   String? _address;
   String? _pin;
@@ -43,6 +52,8 @@ class ClientService extends ChangeNotifier {
   bool _wantConnected = false;
 
   Future<void> init() async {
+    _callKit; // Listen for CallKit actions from the start.
+    contacts.load().then((_) => notifyListeners());
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString('client_address');
     _pin = prefs.getString('client_pin');
@@ -178,6 +189,8 @@ class ClientService extends ChangeNotifier {
         hostBattery = (msg['battery'] as num?)?.toInt() ?? hostBattery;
       case TrrnProtocol.call:
         _applyCall(msg['state'], '${msg['number'] ?? ''}');
+      case TrrnProtocol.contacts:
+        contacts.setHost((msg['list'] as List?) ?? const []);
       case TrrnProtocol.sms:
         inbox.insert(
           0,
@@ -199,18 +212,30 @@ class ClientService extends ChangeNotifier {
   }
 
   void _applyCall(Object? s, String number) {
+    final before = call;
     if (number.isNotEmpty) callNumber = number;
     if (s == 'ringing') {
       call = CallState.ringing;
+      if (before != CallState.ringing) {
+        _callKit.incoming(callNumber, contacts.nameFor(callNumber));
+      }
     } else if (s == 'active') {
       if (call != CallState.active) callStarted = DateTime.now();
       call = CallState.active;
+      if (before != CallState.active) _callKit.active();
     } else {
       call = CallState.idle;
       callStarted = null;
       speakerOn = false;
+      if (before != CallState.idle) _callKit.ended();
     }
   }
+
+  /// The name to show for a number (see [ContactBook.nameFor]).
+  String nameFor(String number) => contacts.nameFor(number);
+
+  /// Asks the SIM phone to send its contacts again.
+  void refreshContacts() => _send(TrrnProtocol.contactsGet);
 
   void _send(String type, [Map<String, Object?> fields = const {}]) {
     _channel?.sink.add(TrrnProtocol.encode(type, fields));
@@ -223,6 +248,7 @@ class ClientService extends ChangeNotifier {
     if (number.trim().isEmpty) return;
     callNumber = number.trim();
     _send(TrrnProtocol.dial, {'number': callNumber});
+    _callKit.outgoing(callNumber, contacts.nameFor(callNumber));
   }
 
   void toggleSpeaker() {
