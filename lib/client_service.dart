@@ -154,7 +154,8 @@ class ClientService extends ChangeNotifier {
     _sub?.cancel();
     _channel = null;
     if (state != LinkState.wrongPin) state = LinkState.connecting;
-    call = CallState.idle;
+    // Keep the call screen up: the call goes on on the SIM phone even if the
+    // link drops, and the welcome message on reconnect says where it stands.
     notifyListeners();
     if (_wantConnected && state != LinkState.wrongPin) {
       _retry = Timer(const Duration(seconds: 3), _connect);
@@ -169,25 +170,14 @@ class ClientService extends ChangeNotifier {
         state = LinkState.connected;
         hostName = '${msg['host'] ?? ''}';
         hostBattery = (msg['battery'] as num?)?.toInt() ?? -1;
+        _applyCall(msg['call'], '${msg['number'] ?? ''}');
       case TrrnProtocol.denied:
         state = LinkState.wrongPin;
         _wantConnected = false;
       case TrrnProtocol.status:
         hostBattery = (msg['battery'] as num?)?.toInt() ?? hostBattery;
       case TrrnProtocol.call:
-        final s = msg['state'];
-        final number = '${msg['number'] ?? ''}';
-        if (number.isNotEmpty) callNumber = number;
-        if (s == 'ringing') {
-          call = CallState.ringing;
-        } else if (s == 'active') {
-          if (call != CallState.active) callStarted = DateTime.now();
-          call = CallState.active;
-        } else {
-          call = CallState.idle;
-          callStarted = null;
-          speakerOn = false;
-        }
+        _applyCall(msg['state'], '${msg['number'] ?? ''}');
       case TrrnProtocol.sms:
         inbox.insert(
           0,
@@ -206,6 +196,20 @@ class ClientService extends ChangeNotifier {
         }
     }
     notifyListeners();
+  }
+
+  void _applyCall(Object? s, String number) {
+    if (number.isNotEmpty) callNumber = number;
+    if (s == 'ringing') {
+      call = CallState.ringing;
+    } else if (s == 'active') {
+      if (call != CallState.active) callStarted = DateTime.now();
+      call = CallState.active;
+    } else {
+      call = CallState.idle;
+      callStarted = null;
+      speakerOn = false;
+    }
   }
 
   void _send(String type, [Map<String, Object?> fields = const {}]) {

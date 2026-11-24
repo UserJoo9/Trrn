@@ -3,10 +3,19 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'host_service.dart';
 import 'screens/client_screen.dart';
 import 'screens/host_screen.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // On Android this also runs with no screen (after boot, or when the system
+  // restarts the foreground service), so start the host server here rather
+  // than from its screen.
+  if (Platform.isAndroid) {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString('role') == 'host') HostService.instance.start();
+  }
   runApp(const TrrnApp());
 }
 

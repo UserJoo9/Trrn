@@ -12,6 +12,13 @@ import 'protocol.dart';
 /// Runs on the SIM phone (Android). Listens for call and SMS events from the
 /// native side and serves them to paired clients over a local WebSocket.
 class HostService extends ChangeNotifier {
+  HostService._();
+
+  /// One server per process. It outlives the UI: on Android the Flutter engine
+  /// is owned by the Application and kept alive by a foreground service, so
+  /// closing the screen does not stop the link to the other phone.
+  static final HostService instance = HostService._();
+
   static const _methods = MethodChannel('trrn/telephony');
   static const _events = EventChannel('trrn/events');
 
@@ -29,12 +36,21 @@ class HostService extends ChangeNotifier {
   Timer? _statusTimer;
   final Set<WebSocket> _clients = {};
   final Map<WebSocket, String> _clientNames = {};
+  Future<void>? _starting;
+
+  /// The last call event from Android, so a client that (re)connects mid-call
+  /// gets the current call state in its welcome message.
+  Map<String, Object?>? _lastCall;
 
   int get clientCount => _clients.length;
   Iterable<String> get clientNames => _clientNames.values;
 
-  Future<void> start() async {
-    if (running) return;
+  Future<void> start() {
+    if (running) return Future.value();
+    return _starting ??= _start().whenComplete(() => _starting = null);
+  }
+
+  Future<void> _start() async {
     error = null;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -43,8 +59,9 @@ class HostService extends ChangeNotifier {
       deviceName =
           await _methods.invokeMethod<String>('deviceName') ?? deviceName;
 
-      await _methods.invokeMethod('requestPermissions');
       await refreshPermissions();
+      // Keep the process (and this server) alive when the UI is closed.
+      await _methods.invokeMethod('startService');
 
       _nativeEvents = _events.receiveBroadcastStream().listen(_onNativeEvent);
 
@@ -95,7 +112,21 @@ class HostService extends ChangeNotifier {
     await _server?.close(force: true);
     _server = null;
     running = false;
+    _lastCall = null;
+    try {
+      await _methods.invokeMethod('stopService');
+    } on PlatformException {
+      // Nothing to stop.
+    }
     notifyListeners();
+  }
+
+  /// Asks for the Android permissions and battery exemption. Needs the
+  /// screen to be showing, so the host screen calls it as well as [start].
+  Future<void> requestPermissions() async {
+    await _methods.invokeMethod('requestPermissions');
+    await _methods.invokeMethod('requestIgnoreBatteryOptimizations');
+    await refreshPermissions();
   }
 
   Future<void> refreshPermissions() async {
@@ -148,6 +179,8 @@ class HostService extends ChangeNotifier {
               TrrnProtocol.encode(TrrnProtocol.welcome, {
                 'host': deviceName,
                 'battery': await _battery(),
+                'call': _lastCall?['state'] ?? 'idle',
+                'number': _lastCall?['number'] ?? '',
               }),
             );
             _log('اتوصل: ${_clientNames[ws]}');
@@ -216,6 +249,7 @@ class HostService extends ChangeNotifier {
     final type = fields.remove('t') as String?;
     if (type == null) return;
     if (type == TrrnProtocol.call) {
+      _lastCall = fields['state'] == 'idle' ? null : Map.of(fields);
       _log('مكالمة: ${fields['state']} ${fields['number']}');
     } else if (type == TrrnProtocol.sms) {
       _log('رسالة من ${fields['from']}');
@@ -262,11 +296,5 @@ class HostService extends ChangeNotifier {
     log.insert(0, '$hh:$mm  $line');
     if (log.length > 100) log.removeLast();
     notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    stop();
-    super.dispose();
   }
 }

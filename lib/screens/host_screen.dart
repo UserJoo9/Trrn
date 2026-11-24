@@ -14,15 +14,15 @@ class HostScreen extends StatefulWidget {
 }
 
 class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
-  final _host = HostService();
+  final _host = HostService.instance;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Demo limitation: the server lives in the app, so keep the screen awake.
+    // Keep the screen awake while the host screen is showing.
     WakelockPlus.enable();
-    _host.start();
+    _host.start().then((_) => _host.requestPermissions());
   }
 
   @override
@@ -34,7 +34,6 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     WakelockPlus.disable();
-    _host.dispose();
     super.dispose();
   }
 
@@ -79,7 +78,7 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
                     title: const Text('في صلاحيات ناقصة'),
                     subtitle: Text(_host.missingPermissions.join('، ')),
                     trailing: TextButton(
-                      onPressed: _host.start,
+                      onPressed: _host.requestPermissions,
                       child: const Text('اسمح'),
                     ),
                   ),
