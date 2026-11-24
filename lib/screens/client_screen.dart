@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../client_service.dart';
 import '../protocol.dart';
+import '../ui/glass.dart';
 
 /// The screen on the phone the user carries.
 class ClientScreen extends StatefulWidget {
@@ -49,6 +50,7 @@ class _ClientScreenState extends State<ClientScreen> {
         }
         if (_client.call != CallState.idle) return _CallView(client: _client);
         return Scaffold(
+          extendBody: useNativeGlass,
           appBar: AppBar(
             title: _StatusTitle(client: _client),
             actions: [
@@ -87,21 +89,20 @@ class _ClientScreenState extends State<ClientScreen> {
               ),
             ],
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: _tab,
-            onDestinationSelected: (i) => setState(() => _tab = i),
-            destinations: [
-              const NavigationDestination(
-                icon: Icon(Icons.dialpad),
+          bottomNavigationBar: GlassTabBar(
+            selected: _tab,
+            onSelected: (i) => setState(() => _tab = i),
+            items: [
+              const GlassTabItem(
                 label: 'اتصال',
+                symbol: 'circle.grid.3x3.fill',
+                icon: Icons.dialpad,
               ),
-              NavigationDestination(
-                icon: Badge(
-                  isLabelVisible: _client.inbox.isNotEmpty,
-                  label: Text('${_client.inbox.length}'),
-                  child: const Icon(Icons.sms_outlined),
-                ),
+              GlassTabItem(
                 label: 'الرسايل',
+                symbol: 'message.fill',
+                icon: Icons.sms_outlined,
+                badge: _client.inbox.length,
               ),
             ],
           ),
@@ -308,12 +309,12 @@ class _DialViewState extends State<_DialView> {
             decoration: const InputDecoration(hintText: 'رقم التليفون'),
           ),
           const SizedBox(height: 24),
-          FilledButton.icon(
-            onPressed: connected
-                ? () => widget.client.dial(_number.text)
-                : null,
-            icon: const Icon(Icons.call),
-            label: const Text('اتصل من تليفون الخط'),
+          GlassButton(
+            onTap: connected ? () => widget.client.dial(_number.text) : null,
+            icon: Icons.call,
+            symbol: 'phone.fill',
+            tint: GlassTint.green,
+            label: 'اتصل من تليفون الخط',
           ),
           const Spacer(),
           const Text(
@@ -502,15 +503,17 @@ class _CallViewState extends State<_CallView> {
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 _RoundButton(
-                  color: Colors.red,
+                  tint: GlassTint.red,
                   icon: Icons.call_end,
+                  symbol: 'phone.down.fill',
                   label: ringing ? 'رفض' : 'قفل',
                   onTap: c.hangUp,
                 ),
                 if (ringing)
                   _RoundButton(
-                    color: Colors.green,
+                    tint: GlassTint.green,
                     icon: Icons.call,
+                    symbol: 'phone.fill',
                     label: 'رد',
                     onTap: c.answer,
                   ),
@@ -526,13 +529,15 @@ class _CallViewState extends State<_CallView> {
 
 class _RoundButton extends StatelessWidget {
   const _RoundButton({
-    required this.color,
+    required this.tint,
     required this.icon,
+    required this.symbol,
     required this.label,
     required this.onTap,
   });
-  final Color color;
+  final GlassTint tint;
   final IconData icon;
+  final String symbol;
   final String label;
   final VoidCallback onTap;
 
@@ -540,17 +545,13 @@ class _RoundButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        SizedBox(
-          width: 72,
-          height: 72,
-          child: FloatingActionButton(
-            heroTag: label,
-            backgroundColor: color,
-            foregroundColor: Colors.white,
-            shape: const CircleBorder(),
-            onPressed: onTap,
-            child: Icon(icon, size: 32),
-          ),
+        GlassButton(
+          round: true,
+          tint: tint,
+          icon: icon,
+          symbol: symbol,
+          label: label,
+          onTap: onTap,
         ),
         const SizedBox(height: 8),
         Text(label),
