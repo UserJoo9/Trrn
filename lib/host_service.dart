@@ -186,6 +186,7 @@ class HostService extends ChangeNotifier {
             _log('اتوصل: ${_clientNames[ws]}');
             notifyListeners();
             await _sendContacts(ws);
+            await _sendRecents(ws);
           } else {
             ws.add(
               TrrnProtocol.encode(TrrnProtocol.denied, {'reason': 'wrong_pin'}),
@@ -228,6 +229,9 @@ class HostService extends ChangeNotifier {
       case TrrnProtocol.contactsGet:
         await _sendContacts(ws);
         return;
+      case TrrnProtocol.recentsGet:
+        await _sendRecents(ws);
+        return;
       default:
         return;
     }
@@ -252,6 +256,12 @@ class HostService extends ChangeNotifier {
     final fields = event.map((k, v) => MapEntry('$k', v as Object?));
     final type = fields.remove('t') as String?;
     if (type == null) return;
+    if (type == 'recents_changed') {
+      for (final ws in _clients.toList()) {
+        _sendRecents(ws);
+      }
+      return;
+    }
     if (type == TrrnProtocol.call) {
       _lastCall = fields['state'] == 'idle' ? null : Map.of(fields);
       _log('مكالمة: ${fields['state']} ${fields['number']}');
@@ -269,6 +279,16 @@ class HostService extends ChangeNotifier {
       ws.add(TrrnProtocol.encode(TrrnProtocol.contacts, {'list': list}));
     } on PlatformException catch (e) {
       _log('الأسماء: ${e.message}');
+    }
+  }
+
+  /// Sends the call log to one client. Skipped quietly without permission.
+  Future<void> _sendRecents(WebSocket ws) async {
+    try {
+      final list = await _methods.invokeListMethod<Object?>('recents') ?? [];
+      ws.add(TrrnProtocol.encode(TrrnProtocol.recents, {'list': list}));
+    } on PlatformException catch (e) {
+      _log('سجل المكالمات: ${e.message}');
     }
   }
 

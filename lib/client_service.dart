@@ -9,6 +9,7 @@ import 'package:web_socket_channel/io.dart';
 import 'callkit.dart';
 import 'contact_book.dart';
 import 'protocol.dart';
+import 'recents.dart';
 
 enum LinkState { idle, searching, connecting, connected, wrongPin }
 
@@ -36,6 +37,7 @@ class ClientService extends ChangeNotifier {
   final List<SmsMessage> inbox = [];
   final Map<String, FoundHost> found = {};
   final ContactBook contacts = ContactBook();
+  final RecentsBook recents = RecentsBook();
   late final CallKit _callKit = CallKit(
     onAnswer: answer,
     onEnd: () {
@@ -54,6 +56,7 @@ class ClientService extends ChangeNotifier {
   Future<void> init() async {
     _callKit; // Listen for CallKit actions from the start.
     contacts.load().then((_) => notifyListeners());
+    recents.load().then((_) => notifyListeners());
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString('client_address');
     _pin = prefs.getString('client_pin');
@@ -191,6 +194,8 @@ class ClientService extends ChangeNotifier {
         _applyCall(msg['state'], '${msg['number'] ?? ''}');
       case TrrnProtocol.contacts:
         contacts.setHost((msg['list'] as List?) ?? const []);
+      case TrrnProtocol.recents:
+        recents.set((msg['list'] as List?) ?? const []);
       case TrrnProtocol.sms:
         inbox.insert(
           0,
@@ -233,6 +238,27 @@ class ClientService extends ChangeNotifier {
 
   /// The name to show for a number (see [ContactBook.nameFor]).
   String nameFor(String number) => contacts.nameFor(number);
+
+  /// The name for a call-log row: this phone's contact, the SIM phone's
+  /// contact (or the name its call log stored), or the number.
+  String nameForCall(CallEntry c) {
+    final name = contacts.nameFor(c.number);
+    if (name != c.number || c.name.isEmpty) {
+      return name.isEmpty ? 'رقم مجهول' : name;
+    }
+    return c.name;
+  }
+
+  Future<void> hideRecents(Iterable<int> ids) async {
+    await recents.hide(ids);
+    notifyListeners();
+  }
+
+  Future<void> markMissedSeen() async {
+    final before = recents.unseenMissed;
+    await recents.markSeen();
+    if (before != 0) notifyListeners();
+  }
 
   /// Asks the SIM phone to send its contacts again.
   void refreshContacts() => _send(TrrnProtocol.contactsGet);

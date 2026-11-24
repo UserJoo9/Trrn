@@ -22,7 +22,37 @@ class ClientScreen extends StatefulWidget {
 
 class _ClientScreenState extends State<ClientScreen> {
   final _client = ClientService();
-  int _tab = 0;
+  // Tabs in the Phone app's order: recents, contacts, keypad, then messages.
+  int _tab = 2;
+
+  List<RecentRow> _recentRows = const [];
+  Object? _rowsFrom;
+
+  /// Recents rows, rebuilt only when the call log or the contacts change.
+  List<RecentRow> get _rows {
+    final groups = _client.recents.groups;
+    final contacts = _client.contacts.merged();
+    if (!identical(_rowsFrom, groups) || !identical(_rowsContacts, contacts)) {
+      _rowsFrom = groups;
+      _rowsContacts = contacts;
+      _recentRows = [
+        for (final g in groups)
+          RecentRow(
+            group: g,
+            name: _client.nameForCall(g.latest),
+            subtitle: switch (g.latest.type) {
+              'outgoing' => 'مكالمة صادرة',
+              'missed' => 'مكالمة فايتة',
+              'rejected' => 'مكالمة مرفوضة',
+              _ => 'مكالمة واردة',
+            },
+          ),
+      ];
+    }
+    return _recentRows;
+  }
+
+  Object? _rowsContacts;
 
   @override
   void initState() {
@@ -58,6 +88,12 @@ class _ClientScreenState extends State<ClientScreen> {
             ? _client.call == CallState.active
             : _client.call != CallState.idle;
         if (showCall) return _CallView(client: _client);
+        // Calls missed while Recents is open count as seen.
+        if (_tab == 0 && _client.recents.unseenMissed > 0) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _client.markMissedSeen(),
+          );
+        }
         return Scaffold(
           extendBody: useNativeGlass,
           appBar: AppBar(
@@ -93,7 +129,13 @@ class _ClientScreenState extends State<ClientScreen> {
                 ),
               Expanded(
                 child: switch (_tab) {
-                  0 => PhoneKeypad(
+                  0 => RecentsList(
+                    rows: _rows,
+                    enabled: _client.state == LinkState.connected,
+                    onDial: _client.dial,
+                    onHide: _client.hideRecents,
+                  ),
+                  2 => PhoneKeypad(
                     enabled: _client.state == LinkState.connected,
                     onDial: _client.dial,
                   ),
@@ -112,17 +154,24 @@ class _ClientScreenState extends State<ClientScreen> {
             onSelected: (i) {
               hideNativeKeyboard();
               setState(() => _tab = i);
+              if (i == 0) _client.markMissedSeen();
             },
             items: [
-              const GlassTabItem(
-                label: 'الأرقام',
-                symbol: 'circle.grid.3x3.fill',
-                icon: Icons.dialpad,
+              GlassTabItem(
+                label: 'المكالمات الأخيرة',
+                symbol: 'clock.fill',
+                icon: Icons.history,
+                badge: _tab == 0 ? 0 : _client.recents.unseenMissed,
               ),
               const GlassTabItem(
                 label: 'جهات الاتصال',
                 symbol: 'person.crop.circle.fill',
                 icon: Icons.contacts_outlined,
+              ),
+              const GlassTabItem(
+                label: 'الأرقام',
+                symbol: 'circle.grid.3x3.fill',
+                icon: Icons.dialpad,
               ),
               GlassTabItem(
                 label: 'الرسايل',

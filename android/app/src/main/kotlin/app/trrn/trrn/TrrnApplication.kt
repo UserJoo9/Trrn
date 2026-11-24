@@ -9,6 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
@@ -126,6 +130,7 @@ class TrrnApplication : Application() {
                     "setSpeaker" -> result.success(setSpeaker(call.argument<Boolean>("on") ?: false))
                     "battery" -> result.success(batteryLevel())
                     "contacts" -> result.success(contacts())
+                    "recents" -> result.success(recents())
                     "deviceName" -> result.success("${Build.MANUFACTURER} ${Build.MODEL}")
                     else -> result.notImplemented()
                 }
@@ -155,7 +160,75 @@ class TrrnApplication : Application() {
         return false
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val recentsChanged = Runnable { events?.success(mapOf("t" to "recents_changed")) }
+    private var callLogObserved = false
+
+    /** Tells Dart when the call log changes, at most once a second. */
+    private val callLogObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean) {
+            mainHandler.removeCallbacks(recentsChanged)
+            mainHandler.postDelayed(recentsChanged, 1000)
+        }
+    }
+
+    private fun observeCallLog() {
+        if (callLogObserved) return
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, callLogObserver)
+            callLogObserved = true
+        } catch (e: SecurityException) {
+            // Tried again on the next recents request.
+        }
+    }
+
+    /** The last 200 calls from the system call log, newest first. */
+    private fun recents(): List<Map<String, Any>> {
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("READ_CALL_LOG not granted")
+        }
+        observeCallLog()
+        val list = mutableListOf<Map<String, Any>>()
+        contentResolver.query(
+            CallLog.Calls.CONTENT_URI.buildUpon().appendQueryParameter(CallLog.Calls.LIMIT_PARAM_KEY, "200").build(),
+            arrayOf(
+                CallLog.Calls._ID,
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.CACHED_NAME,
+                CallLog.Calls.TYPE,
+                CallLog.Calls.DATE,
+                CallLog.Calls.DURATION,
+            ),
+            null,
+            null,
+            CallLog.Calls.DATE + " DESC",
+        )?.use { c ->
+            while (c.moveToNext() && list.size < 200) {
+                val type = when (c.getInt(3)) {
+                    CallLog.Calls.INCOMING_TYPE, CallLog.Calls.ANSWERED_EXTERNALLY_TYPE -> "incoming"
+                    CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+                    CallLog.Calls.MISSED_TYPE, CallLog.Calls.VOICEMAIL_TYPE -> "missed"
+                    CallLog.Calls.REJECTED_TYPE, CallLog.Calls.BLOCKED_TYPE -> "rejected"
+                    else -> "incoming"
+                }
+                list.add(
+                    mapOf(
+                        "id" to c.getLong(0),
+                        "number" to (c.getString(1) ?: ""),
+                        "name" to (c.getString(2) ?: ""),
+                        "type" to type,
+                        "ts" to c.getLong(4),
+                        "duration" to c.getLong(5),
+                    )
+                )
+            }
+        }
+        return list
+    }
+
     private fun registerReceivers() {
+        observeCallLog()
         if (receiversRegistered) return
         receiversRegistered = true
         val callFilter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)

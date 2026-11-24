@@ -15,6 +15,7 @@ class TrrnProtocol {
   static const String sendSms = 'send_sms'; // {to, body}
   static const String speaker = 'speaker'; // {on}
   static const String contactsGet = 'contacts_get';
+  static const String recentsGet = 'recents_get';
 
   // Host -> client
   static const String welcome = 'welcome'; // {host, battery, call, number}
@@ -24,6 +25,8 @@ class TrrnProtocol {
   static const String status = 'status'; // {battery}
   static const String result = 'result'; // {cmd, ok, error?}
   static const String contacts = 'contacts'; // {list: [{name, numbers}]}
+  // {list: [{id, number, name, type: incoming|outgoing|missed|rejected, ts, duration}]}
+  static const String recents = 'recents';
 
   static String encode(String type, [Map<String, Object?> fields = const {}]) =>
       jsonEncode({'t': type, ...fields});
@@ -71,6 +74,56 @@ class Contact {
   final List<String> numbers;
 
   Map<String, Object?> toJson() => {'name': name, 'numbers': numbers};
+}
+
+/// A call from the SIM phone's call log.
+class CallEntry {
+  const CallEntry({
+    required this.id,
+    required this.number,
+    required this.name,
+    required this.type,
+    required this.time,
+    required this.duration,
+  });
+
+  factory CallEntry.fromJson(Object? json) {
+    final map = json is Map ? json : const {};
+    return CallEntry(
+      id: (map['id'] as num?)?.toInt() ?? 0,
+      number: '${map['number'] ?? ''}',
+      name: '${map['name'] ?? ''}',
+      type: '${map['type'] ?? 'incoming'}',
+      time: DateTime.fromMillisecondsSinceEpoch(
+        (map['ts'] as num?)?.toInt() ?? 0,
+      ),
+      duration: (map['duration'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final int id;
+  final String number;
+
+  /// The name the SIM phone's call log stored, if any.
+  final String name;
+
+  /// incoming, outgoing, missed or rejected.
+  final String type;
+  final DateTime time;
+
+  /// Seconds.
+  final int duration;
+
+  bool get missed => type == 'missed';
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'number': number,
+    'name': name,
+    'type': type,
+    'ts': time.millisecondsSinceEpoch,
+    'duration': duration,
+  };
 }
 
 /// The key two phone numbers are matched on: the last 10 digits, so

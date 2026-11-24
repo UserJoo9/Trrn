@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../protocol.dart';
+import '../recents.dart';
 import 'glass.dart';
 
 /// Closes the keyboard of a native text field (the contacts search), which
@@ -348,5 +349,191 @@ class _ContactsListState extends State<ContactsList> {
       ),
     );
     if (number != null) widget.onDial(number);
+  }
+}
+
+/// One Recents row as shown: name per the caller-name rule and a subtitle.
+class RecentRow {
+  const RecentRow({
+    required this.group,
+    required this.name,
+    required this.subtitle,
+  });
+
+  final RecentGroup group;
+  final String name;
+  final String subtitle;
+
+  Map<String, Object?> toJson() => {
+    'ids': group.ids,
+    'name': name,
+    'number': group.number,
+    'subtitle': subtitle,
+    'missed': group.missed,
+    'type': group.latest.type,
+    'calls': [
+      for (final c in group.calls)
+        {
+          'type': c.type,
+          'ts': c.time.millisecondsSinceEpoch,
+          'duration': c.duration,
+        },
+    ],
+  };
+}
+
+/// The SIM phone's call log like the Phone app's Recents. Native SwiftUI on
+/// iOS (RecentsView in ios/Runner/AppDelegate.swift), Material on Android.
+class RecentsList extends StatefulWidget {
+  const RecentsList({
+    super.key,
+    required this.rows,
+    required this.enabled,
+    required this.onDial,
+    required this.onHide,
+  });
+
+  final List<RecentRow> rows;
+  final bool enabled;
+  final ValueChanged<String> onDial;
+  final ValueChanged<List<int>> onHide;
+
+  @override
+  State<RecentsList> createState() => _RecentsListState();
+}
+
+class _RecentsListState extends State<RecentsList> {
+  MethodChannel? _channel;
+  double _inset = 0;
+  bool _missedOnly = false;
+
+  Map<String, Object?> get _params => {
+    'groups': [for (final r in widget.rows) r.toJson()],
+    'enabled': widget.enabled,
+    'bottomInset': _inset,
+  };
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _inset = MediaQuery.paddingOf(context).bottom;
+    _channel?.invokeMethod('update', _params);
+  }
+
+  @override
+  void didUpdateWidget(RecentsList old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.rows, widget.rows) || old.enabled != widget.enabled) {
+      _channel?.invokeMethod('update', _params);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (useNativeGlass) {
+      return UiKitView(
+        viewType: 'trrn/recents',
+        creationParams: _params,
+        creationParamsCodec: const StandardMessageCodec(),
+        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+          Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+        },
+        onPlatformViewCreated: (id) {
+          _channel = MethodChannel('trrn/glass_$id')
+            ..setMethodCallHandler((call) async {
+              switch (call.method) {
+                case 'dial':
+                  widget.onDial('${call.arguments}');
+                case 'hide':
+                  widget.onHide([
+                    for (final id in call.arguments as List)
+                      (id as num).toInt(),
+                  ]);
+              }
+            });
+        },
+      );
+    }
+    return _materialList(context);
+  }
+
+  static IconData _icon(String type) => switch (type) {
+    'outgoing' => Icons.call_made,
+    'missed' => Icons.call_missed,
+    'rejected' => Icons.call_end,
+    _ => Icons.call_received,
+  };
+
+  static String _relative(DateTime t) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(t.year, t.month, t.day);
+    final days = today.difference(day).inDays;
+    String two(int n) => n.toString().padLeft(2, '0');
+    if (days == 0) return '${two(t.hour)}:${two(t.minute)}';
+    if (days == 1) return 'امبارح';
+    return '${t.day}/${t.month}/${t.year}';
+  }
+
+  Widget _materialList(BuildContext context) {
+    final rows = _missedOnly
+        ? widget.rows.where((r) => r.group.missed).toList()
+        : widget.rows;
+    final error = Theme.of(context).colorScheme.error;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('الكل')),
+              ButtonSegment(value: true, label: Text('الفايتة')),
+            ],
+            selected: {_missedOnly},
+            onSelectionChanged: (v) => setState(() => _missedOnly = v.first),
+          ),
+        ),
+        Expanded(
+          child: rows.isEmpty
+              ? Center(
+                  child: Text(
+                    _missedOnly ? 'مفيش مكالمات فايتة' : 'مفيش مكالمات لسه',
+                  ),
+                )
+              : ListView.builder(
+                  padding: EdgeInsets.only(bottom: _inset + 16),
+                  itemCount: rows.length,
+                  itemBuilder: (context, i) {
+                    final r = rows[i];
+                    final g = r.group;
+                    return Dismissible(
+                      key: ValueKey(g.ids.first),
+                      direction: DismissDirection.endToStart,
+                      background: Container(
+                        color: error,
+                        alignment: AlignmentDirectional.centerEnd,
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: const Icon(Icons.delete, color: Colors.white),
+                      ),
+                      onDismissed: (_) => widget.onHide(g.ids),
+                      child: ListTile(
+                        leading: Icon(_icon(g.latest.type)),
+                        title: Text(
+                          g.count > 1 ? '${r.name} (${g.count})' : r.name,
+                          style: g.missed ? TextStyle(color: error) : null,
+                        ),
+                        subtitle: Text(r.subtitle),
+                        trailing: Text(_relative(g.latest.time)),
+                        enabled: true,
+                        onTap: widget.enabled
+                            ? () => widget.onDial(g.number)
+                            : null,
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
   }
 }

@@ -264,11 +264,12 @@ enum TrrnGlass {
     registrar.register(GlassFactory(messenger: messenger, kind: .button), withId: "trrn/glass-button")
     registrar.register(GlassFactory(messenger: messenger, kind: .keypad), withId: "trrn/keypad")
     registrar.register(GlassFactory(messenger: messenger, kind: .contacts), withId: "trrn/contacts-list")
+    registrar.register(GlassFactory(messenger: messenger, kind: .recents), withId: "trrn/recents")
   }
 }
 
 final class GlassFactory: NSObject, FlutterPlatformViewFactory {
-  enum Kind { case tabBar, button, keypad, contacts }
+  enum Kind { case tabBar, button, keypad, contacts, recents }
 
   private let messenger: FlutterBinaryMessenger
   private let kind: Kind
@@ -291,6 +292,7 @@ final class GlassFactory: NSObject, FlutterPlatformViewFactory {
     case .button: return GlassButtonPlatformView(params: params, channel: channel)
     case .keypad: return KeypadPlatformView(params: params, channel: channel)
     case .contacts: return ContactsPlatformView(params: params, channel: channel)
+    case .recents: return RecentsPlatformView(params: params, channel: channel)
     }
   }
 }
@@ -723,6 +725,267 @@ final class ContactsPlatformView: GlassHost<ContactsListView> {
     let view = ContactsListView(model: model) { number in
       channel.invokeMethod("dial", arguments: number)
     }
+    super.init(view)
+    channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "update", let params = call.arguments as? [String: Any] {
+        self?.model.update(params)
+      }
+      result(nil)
+    }
+  }
+}
+
+// MARK: Recents
+
+final class RecentsModel: ObservableObject {
+  struct Call: Hashable {
+    let type: String
+    let date: Date
+    let duration: Int
+  }
+
+  struct Row: Identifiable {
+    let id: Int
+    let ids: [Int]
+    let name: String
+    let number: String
+    let subtitle: String
+    let missed: Bool
+    let type: String
+    let date: Date
+    let calls: [Call]
+  }
+
+  @Published var rows: [Row] = []
+  @Published var enabled = true
+  @Published var bottomInset: CGFloat = 0
+
+  func update(_ params: [String: Any]) {
+    let raw = params["groups"] as? [[String: Any]] ?? []
+    rows = raw.map { g in
+      let ids = (g["ids"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }
+      let calls = (g["calls"] as? [[String: Any]] ?? []).map { c in
+        Call(
+          type: c["type"] as? String ?? "",
+          date: Date(timeIntervalSince1970: ((c["ts"] as? NSNumber)?.doubleValue ?? 0) / 1000),
+          duration: (c["duration"] as? NSNumber)?.intValue ?? 0
+        )
+      }
+      return Row(
+        id: ids.first ?? 0,
+        ids: ids,
+        name: g["name"] as? String ?? "",
+        number: g["number"] as? String ?? "",
+        subtitle: g["subtitle"] as? String ?? "",
+        missed: g["missed"] as? Bool ?? false,
+        type: g["type"] as? String ?? "",
+        date: calls.first?.date ?? Date(),
+        calls: calls
+      )
+    }
+    enabled = params["enabled"] as? Bool ?? true
+    bottomInset = CGFloat(params["bottomInset"] as? Double ?? 0)
+  }
+}
+
+/// The Phone app's Recents: All / Missed, rows with the call type, a
+/// relative date and an info button. Tap calls back; swipe hides the row here.
+struct RecentsView: View {
+  @ObservedObject var model: RecentsModel
+  let onDial: (String) -> Void
+  let onHide: ([Int]) -> Void
+
+  @State private var missedOnly = false
+  @State private var info: RecentsModel.Row?
+
+  private var rows: [RecentsModel.Row] {
+    missedOnly ? model.rows.filter(\.missed) : model.rows
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Picker("", selection: $missedOnly) {
+        Text("الكل").tag(false)
+        Text("الفايتة").tag(true)
+      }
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+
+      if rows.isEmpty {
+        Spacer()
+        Text(missedOnly ? "مفيش مكالمات فايتة" : "مفيش مكالمات لسه").foregroundStyle(.secondary)
+        Spacer()
+      } else {
+        List {
+          ForEach(rows) { row in
+            rowView(row)
+              .listRowBackground(Color.clear)
+              .swipeActions(edge: .trailing) {
+                Button(role: .destructive) { onHide(row.ids) } label: {
+                  Label("مسح", systemImage: "trash")
+                }
+              }
+          }
+          Color.clear.frame(height: model.bottomInset).listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .modifier(ClearListBackground())
+      }
+    }
+    .environment(\.layoutDirection, .rightToLeft)
+    .sheet(item: $info) { row in RecentInfoView(row: row, enabled: model.enabled, onDial: onDial) }
+  }
+
+  private func rowView(_ row: RecentsModel.Row) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: Self.icon(row.type))
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: 18)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(row.calls.count > 1 ? "\(row.name) (\(row.calls.count))" : row.name)
+          .font(.body.weight(.semibold))
+          .foregroundStyle(row.missed ? Color.red : Color.primary)
+          .lineLimit(1)
+        Text(row.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+      }
+      Spacer(minLength: 4)
+      Text(Self.relative(row.date)).font(.subheadline).foregroundStyle(.secondary)
+      Button { info = row } label: {
+        Image(systemName: "info.circle").font(.system(size: 20)).foregroundStyle(Color.accentColor)
+      }
+      .buttonStyle(.borderless)
+    }
+    .contentShape(Rectangle())
+    .onTapGesture {
+      if model.enabled { onDial(row.number) }
+    }
+  }
+
+  static func icon(_ type: String) -> String {
+    switch type {
+    case "outgoing": return "phone.arrow.up.right.fill"
+    case "missed": return "phone.arrow.down.left.fill"
+    case "rejected": return "phone.down.fill"
+    default: return "phone.arrow.down.left.fill"
+    }
+  }
+
+  static func label(_ type: String) -> String {
+    switch type {
+    case "outgoing": return "مكالمة صادرة"
+    case "missed": return "مكالمة فايتة"
+    case "rejected": return "مكالمة مرفوضة"
+    default: return "مكالمة واردة"
+    }
+  }
+
+  /// Time today, "امبارح", the weekday within a week, else the date.
+  static func relative(_ date: Date) -> String {
+    let cal = Calendar.current
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "ar")
+    if cal.isDateInToday(date) {
+      f.timeStyle = .short
+      return f.string(from: date)
+    }
+    if cal.isDateInYesterday(date) { return "امبارح" }
+    if let days = cal.dateComponents([.day], from: date, to: Date()).day, days < 7 {
+      f.dateFormat = "EEEE"
+      return f.string(from: date)
+    }
+    f.dateStyle = .short
+    return f.string(from: date)
+  }
+}
+
+/// Details of one Recents row: its calls with time and duration, and a call button.
+struct RecentInfoView: View {
+  let row: RecentsModel.Row
+  let enabled: Bool
+  let onDial: (String) -> Void
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(spacing: 12) {
+      Capsule().fill(.secondary.opacity(0.4)).frame(width: 36, height: 5).padding(.top, 8)
+      Text(row.name).font(.title2.bold()).lineLimit(1).padding(.top, 8)
+      if row.name != row.number {
+        Text(row.number).foregroundStyle(.secondary).environment(\.layoutDirection, .leftToRight)
+      }
+      Button {
+        dismiss()
+        onDial(row.number)
+      } label: {
+        Label("اتصال", systemImage: "phone.fill")
+          .font(.body.weight(.semibold))
+          .foregroundStyle(.white)
+          .frame(maxWidth: .infinity, minHeight: 50)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .modifier(GlassShape(round: false, tint: .green))
+      .disabled(!enabled)
+      .opacity(enabled ? 1 : 0.45)
+      .padding(.horizontal, 24)
+      List {
+        ForEach(Array(row.calls.enumerated()), id: \.offset) { _, call in
+          HStack {
+            Image(systemName: RecentsView.icon(call.type)).foregroundStyle(.secondary)
+            VStack(alignment: .leading) {
+              Text(RecentsView.label(call.type))
+                .foregroundStyle(call.type == "missed" ? Color.red : Color.primary)
+              Text(Self.when(call.date)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if call.duration > 0 {
+              Text(Self.duration(call.duration)).font(.subheadline).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+      .listStyle(.insetGrouped)
+    }
+    .environment(\.layoutDirection, .rightToLeft)
+    .presentationDetentsIfAvailable()
+  }
+
+  static func when(_ date: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "ar")
+    f.dateStyle = .medium
+    f.timeStyle = .short
+    return f.string(from: date)
+  }
+
+  static func duration(_ seconds: Int) -> String {
+    seconds >= 3600
+      ? String(format: "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
+      : String(format: "%d:%02d", seconds / 60, seconds % 60)
+  }
+}
+
+extension View {
+  @ViewBuilder func presentationDetentsIfAvailable() -> some View {
+    if #available(iOS 16.0, *) {
+      presentationDetents([.medium, .large])
+    } else {
+      self
+    }
+  }
+}
+
+final class RecentsPlatformView: GlassHost<RecentsView> {
+  private let model = RecentsModel()
+
+  init(params: [String: Any], channel: FlutterMethodChannel) {
+    model.update(params)
+    let view = RecentsView(
+      model: model,
+      onDial: { number in channel.invokeMethod("dial", arguments: number) },
+      onHide: { ids in channel.invokeMethod("hide", arguments: ids) }
+    )
     super.init(view)
     channel.setMethodCallHandler { [weak self] call, result in
       if call.method == "update", let params = call.arguments as? [String: Any] {
