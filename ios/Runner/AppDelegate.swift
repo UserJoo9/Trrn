@@ -2,25 +2,38 @@ import AVFoundation
 import AVKit
 import CallKit
 import Contacts
+import CoreBluetooth
+import CryptoKit
 import Flutter
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate {
+  /// One engine for the whole app, started at launch, so Dart also runs when
+  /// iOS launches Trrn in the background (Bluetooth wake) with no screen.
+  /// SceneDelegate shows it when a window appears.
+  lazy var flutterEngine = FlutterEngine(name: "trrn")
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Must exist right at launch for Core Bluetooth state restoration.
+    BleLink.shared.setUp()
+    flutterEngine.run()
+    registerPlugins(flutterEngine)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TrrnGlass") {
+  private func registerPlugins(_ registry: FlutterPluginRegistry) {
+    GeneratedPluginRegistrant.register(with: registry)
+    if let registrar = registry.registrar(forPlugin: "TrrnGlass") {
       TrrnGlass.register(with: registrar)
     }
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TrrnPhone") {
+    if let registrar = registry.registrar(forPlugin: "TrrnPhone") {
+      BleLink.shared.register(with: registrar.messenger())
       ContactsBridge.register(with: registrar.messenger())
       CallKitController.shared.register(with: registrar.messenger())
       SimSettingsBridge.register(with: registrar.messenger())
@@ -579,6 +592,192 @@ final class VoiceEngine {
   }
 }
 
+// MARK: - Bluetooth LE wake channel
+
+/// iOS suspends Trrn soon after it leaves the screen, which drops the Wi-Fi
+/// link to the SIM phone. iOS does keep a Bluetooth LE connection for a
+/// suspended app (background mode "bluetooth-central") and wakes it, or even
+/// relaunches it after the system ended it (state restoration), when the
+/// peripheral sends something. The SIM phone (BleBeacon.kt) is that
+/// peripheral: it notifies "1|number" (ringing), "2|from|text" (SMS) and
+/// "3|" (call ended). Trrn then rings with CallKit or shows a notification
+/// right away and tells Dart to bring the Wi-Fi link back for audio and data.
+///
+/// Not after a force-quit: if the user swipes Trrn away, iOS stops waking
+/// it until it is opened again.
+///
+/// "trrn/ble": Dart -> native `start {pin}`, `stop`;
+/// native -> Dart `linked`, `event` (payload).
+final class BleLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+  static let shared = BleLink()
+
+  private let service = CBUUID(string: "6F1D0001-6A4E-4C5A-9B1E-7472726E0001")
+  private let eventId = CBUUID(string: "6F1D0002-6A4E-4C5A-9B1E-7472726E0001")
+  private let commandId = CBUUID(string: "6F1D0003-6A4E-4C5A-9B1E-7472726E0001")
+  private let pinKey = "trrn_ble_pin"
+  private let peripheralKey = "trrn_ble_peripheral"
+
+  private var central: CBCentralManager?
+  private var peripheral: CBPeripheral?
+  private var command: CBCharacteristic?
+  private var channel: FlutterMethodChannel?
+  private var tag: Data?
+
+  func setUp() {
+    if let pin = UserDefaults.standard.string(forKey: pinKey) { tag = BleLink.tag(pin) }
+    central = CBCentralManager(delegate: self, queue: nil, options: [
+      CBCentralManagerOptionRestoreIdentifierKey: "trrn-central",
+      CBCentralManagerOptionShowPowerAlertKey: false,
+    ])
+  }
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/ble", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      switch call.method {
+      case "start":
+        let pin = (call.arguments as? [String: Any])?["pin"] as? String ?? ""
+        if UserDefaults.standard.string(forKey: self.pinKey) != pin {
+          // Paired again (new code): find the SIM phone afresh.
+          UserDefaults.standard.removeObject(forKey: self.peripheralKey)
+        }
+        UserDefaults.standard.set(pin, forKey: self.pinKey)
+        self.tag = BleLink.tag(pin)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        self.begin()
+      case "stop":
+        UserDefaults.standard.removeObject(forKey: self.pinKey)
+        UserDefaults.standard.removeObject(forKey: self.peripheralKey)
+        self.tag = nil
+        if let p = self.peripheral { self.central?.cancelPeripheralConnection(p) }
+        self.central?.stopScan()
+        self.peripheral = nil
+      default:
+        return result(FlutterMethodNotImplemented)
+      }
+      result(nil)
+    }
+  }
+
+  static func tag(_ pin: String) -> Data {
+    Data(SHA256.hash(data: Data(pin.utf8)).prefix(4))
+  }
+
+  /// Connects to the known SIM phone, or scans for it the first time.
+  private func begin() {
+    guard let central, central.state == .poweredOn, tag != nil else { return }
+    if let peripheral, peripheral.state != .disconnected { return }
+    if let saved = UserDefaults.standard.string(forKey: peripheralKey),
+       let id = UUID(uuidString: saved),
+       let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+      connect(known)
+    } else {
+      print("[TrrnBle] scanning for the SIM phone")
+      central.scanForPeripherals(withServices: [service], options: nil)
+    }
+  }
+
+  private func connect(_ p: CBPeripheral) {
+    peripheral = p
+    p.delegate = self
+    // A pending connect never times out: iOS completes it whenever the SIM
+    // phone is in range, even while Trrn is suspended.
+    central?.connect(p, options: nil)
+  }
+
+  /// Answer ("A") or end ("E") the call on the SIM phone over Bluetooth.
+  func send(_ text: String) {
+    guard let peripheral, let command, peripheral.state == .connected else { return }
+    peripheral.writeValue(Data(text.utf8), for: command, type: .withoutResponse)
+  }
+
+  // MARK: CBCentralManagerDelegate
+
+  func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+    let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+    print("[TrrnBle] restored by iOS with \(restored.count) peripheral(s)")
+    if let p = restored.first {
+      peripheral = p
+      p.delegate = self
+    }
+  }
+
+  func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    print("[TrrnBle] bluetooth state \(central.state.rawValue)")
+    guard central.state == .poweredOn else { return }
+    if let p = peripheral, p.state == .connected {
+      p.discoverServices([service])
+    } else {
+      begin()
+    }
+  }
+
+  func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
+                      advertisementData: [String: Any], rssi: NSNumber) {
+    let data = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[service]
+    guard let tag, data == tag else { return }
+    print("[TrrnBle] found the paired SIM phone")
+    central.stopScan()
+    UserDefaults.standard.set(p.identifier.uuidString, forKey: peripheralKey)
+    connect(p)
+  }
+
+  func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+    print("[TrrnBle] connected")
+    p.discoverServices([service])
+    channel?.invokeMethod("linked", arguments: nil)
+  }
+
+  func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+    connect(p)
+  }
+
+  func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+    print("[TrrnBle] disconnected, waiting to reconnect")
+    command = nil
+    if tag != nil { connect(p) }
+  }
+
+  // MARK: CBPeripheralDelegate
+
+  func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+    for s in p.services ?? [] where s.uuid == service {
+      p.discoverCharacteristics([eventId, commandId], for: s)
+    }
+  }
+
+  func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
+    for c in s.characteristics ?? [] {
+      if c.uuid == eventId { p.setNotifyValue(true, for: c) }
+      if c.uuid == commandId { command = c }
+    }
+  }
+
+  func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+    guard c.uuid == eventId, let value = c.value, let text = String(data: value, encoding: .utf8) else { return }
+    print("[TrrnBle] event \(text.prefix(12))")
+    let parts = text.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+    switch parts.first {
+    case "1":
+      CallKitController.shared.reportIncomingFromBle(number: parts.count > 1 ? parts[1] : "")
+    case "2":
+      let content = UNMutableNotificationContent()
+      content.title = parts.count > 1 ? parts[1] : "رسالة"
+      content.body = parts.count > 2 ? parts[2] : ""
+      content.sound = .default
+      UNUserNotificationCenter.current().add(
+        UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    case "3":
+      CallKitController.shared.endedFromBle()
+    default:
+      break
+    }
+    channel?.invokeMethod("event", arguments: text)
+  }
+}
+
 // MARK: - CallKit
 
 /// Shows the SIM phone's calls in the iPhone's own call screen.
@@ -652,6 +851,13 @@ final class CallKitController: NSObject, CXProviderDelegate {
     update.supportsDTMF = true
     return update
   }
+
+  /// Rings for a call the Bluetooth wake channel announced (Dart may not run yet).
+  func reportIncomingFromBle(number: String) {
+    reportIncoming(number: number, name: "") { _ in }
+  }
+
+  func endedFromBle() { hostEnded() }
 
   private func reportIncoming(number: String, name: String, result: @escaping FlutterResult) {
     if current != nil { return result(nil) }
@@ -730,12 +936,15 @@ final class CallKitController: NSObject, CXProviderDelegate {
     VoiceEngine.configureSession()
     connected = true
     channel?.invokeMethod("answer", arguments: nil)
+    // Also over Bluetooth, in case the Wi-Fi link is not back yet.
+    BleLink.shared.send("A")
     action.fulfill()
   }
 
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
     if current == action.callUUID { current = nil }
     channel?.invokeMethod("end", arguments: nil)
+    BleLink.shared.send("E")
     action.fulfill()
   }
 

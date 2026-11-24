@@ -23,7 +23,7 @@ class ClientScreen extends StatefulWidget {
 }
 
 class _ClientScreenState extends State<ClientScreen> {
-  final _client = ClientService();
+  final _client = ClientService.instance;
   late final _inCall = NativeInCall(_client);
   // Tabs in the Phone app's order: recents, contacts, keypad, then messages.
   int _tab = 2;
@@ -91,7 +91,6 @@ class _ClientScreenState extends State<ClientScreen> {
   void dispose() {
     WakelockPlus.disable();
     _inCall.dispose();
-    _client.dispose();
     super.dispose();
   }
 

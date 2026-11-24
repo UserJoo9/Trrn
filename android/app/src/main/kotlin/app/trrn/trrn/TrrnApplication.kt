@@ -72,6 +72,10 @@ class TrrnApplication : Application() {
             )
             // Needed to read a SIM's own number on Android 11+.
             if (Build.VERSION.SDK_INT >= 30) list.add(Manifest.permission.READ_PHONE_NUMBERS)
+            if (Build.VERSION.SDK_INT >= 31) {
+                list.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                list.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
             if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
             return list.toTypedArray()
         }
@@ -84,6 +88,28 @@ class TrrnApplication : Application() {
         val engine = FlutterEngine(this)
         setUpChannels(engine)
         CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
+        val ble = BleBeacon(this) { command ->
+            mainHandler.post {
+                when (command) {
+                    "A" -> TrrnInCallService.instance?.answer() ?: answer()
+                    "E" -> TrrnInCallService.instance?.end() ?: hangUp()
+                }
+            }
+        }
+        MethodChannel(engine.dartExecutor.binaryMessenger, "trrn/ble").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> result.success(ble.start(call.argument<String>("pin") ?: ""))
+                "stop" -> {
+                    ble.stop()
+                    result.success(null)
+                }
+                "notify" -> {
+                    ble.notify(call.argument<String>("payload") ?: "")
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         TrrnInCallService.onStateChanged = { muted, held ->
             mainHandler.post {
                 events?.success(mapOf("t" to "controls", "muted" to muted, "held" to held))

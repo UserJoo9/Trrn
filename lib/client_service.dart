@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 
@@ -29,6 +30,34 @@ class FoundHost {
 /// Finds the SIM phone on the local network, pairs with its PIN, and mirrors
 /// calls and SMS.
 class ClientService extends ChangeNotifier {
+  ClientService();
+
+  /// One per process: on the iPhone it also runs when iOS starts Trrn in the
+  /// background (Bluetooth wake), before or without any screen.
+  static final ClientService instance = ClientService();
+
+  static const _ble = MethodChannel('trrn/ble');
+  bool _started = false;
+
+  /// Bluetooth LE wake channel (iPhone): keeps a link to the SIM phone that
+  /// iOS maintains while Trrn is suspended, and wakes Trrn on calls and SMS.
+  void _syncBle() {
+    if (!Platform.isIOS) return;
+    if (paired) {
+      _ble.invokeMethod('start', {'pin': _pin}).catchError((_) {});
+    } else {
+      _ble.invokeMethod('stop').catchError((_) {});
+    }
+  }
+
+  void _onBle(MethodCall call) {
+    // Woken by the SIM phone (or the Bluetooth link came back): get the Wi-Fi
+    // link up now instead of waiting for the next retry.
+    if (!_wantConnected || state == LinkState.connected) return;
+    _retry?.cancel();
+    _connect();
+  }
+
   LinkState state = LinkState.idle;
   String hostName = '';
   int hostBattery = -1;
@@ -97,13 +126,19 @@ class ClientService extends ChangeNotifier {
   bool _wantConnected = false;
 
   Future<void> init() async {
+    if (_started) return;
+    _started = true;
     _callKit; // Listen for CallKit actions from the start.
+    if (Platform.isIOS) {
+      _ble.setMethodCallHandler((call) async => _onBle(call));
+    }
     contacts.load().then((_) => notifyListeners());
     recents.load().then((_) => notifyListeners());
     messages.load().then((_) => notifyListeners());
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString('client_address');
     _pin = prefs.getString('client_pin');
+    _syncBle();
     if (_address != null && _pin != null) {
       _wantConnected = true;
       await _connect();
@@ -152,6 +187,7 @@ class ClientService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('client_address', _address!);
     await prefs.setString('client_pin', _pin!);
+    _syncBle();
     _wantConnected = true;
     await _discovery?.stop();
     _discovery = null;
@@ -172,6 +208,7 @@ class ClientService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('client_address');
     await prefs.remove('client_pin');
+    _syncBle();
     state = LinkState.idle;
     notifyListeners();
     await discover();

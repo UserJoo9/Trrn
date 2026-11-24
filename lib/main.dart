@@ -4,6 +4,7 @@ import 'package:dynamic_color/dynamic_color.dart' show DynamicColorPlugin;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'client_service.dart';
 import 'host_service.dart';
 import 'screens/client_screen.dart';
 import 'screens/host_screen.dart';
@@ -17,6 +18,10 @@ Future<void> main() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getString('role') == 'host') HostService.instance.start();
   }
+  // The carried phone's link also starts without a screen (iOS can launch
+  // Trrn in the background for its Bluetooth wake channel).
+  final prefs = await SharedPreferences.getInstance();
+  if (prefs.getString('role') == 'client') ClientService.instance.init();
   // Material You: follow the wallpaper colors on Android 12+.
   Color? seed;
   if (Platform.isAndroid) {

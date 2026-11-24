@@ -6,7 +6,10 @@
 	<array>
 		<string>audio</string>
 		<string>voip</string>
+		<string>bluetooth-central</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Trrn بيستخدم البلوتوث علشان تليفون الخط يصحّيه لما تيجي مكالمة أو رسالة وهو مقفول.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Trrn بيبعت صوتك للمكالمة اللي على تليفون الخط.</string>
 	<key>NSContactsUsageDescription</key>
@@ -56,8 +59,6 @@
 					<string>flutter</string>
 					<key>UISceneDelegateClassName</key>
 					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
-					<key>UISceneStoryboardFile</key>
-					<string>Main</string>
 				</dict>
 			</array>
 		</dict>
@@ -66,8 +67,6 @@
 	<true/>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
-	<key>UIMainStoryboardFile</key>
-	<string>Main</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

@@ -24,6 +24,23 @@ class HostService extends ChangeNotifier {
   static const _methods = MethodChannel('trrn/telephony');
   static const _events = EventChannel('trrn/events');
   static const _audio = MethodChannel('trrn/audio');
+  static const _ble = MethodChannel('trrn/ble');
+
+  /// Bluetooth LE wake channel: wakes the iPhone when Trrn there is in the
+  /// background (BleBeacon.kt / BleLink in AppDelegate.swift).
+  Future<void> _startBle() async {
+    try {
+      final ok = await _ble.invokeMethod<bool>('start', {'pin': pin}) ?? false;
+      _log(ok ? 'بلوتوث: شغال' : 'بلوتوث: مقفول أو محتاج إذن');
+    } on PlatformException catch (e) {
+      _log('بلوتوث: ${e.message}');
+    }
+  }
+
+  void _bleNotify(String payload) {
+    _ble.invokeMethod('notify', {'payload': payload}).catchError((_) {});
+  }
+
   static const _audioFrames = EventChannel('trrn/audio_frames');
 
   /// How call audio reaches the other phone: none, shizuku, root or board.
@@ -92,6 +109,7 @@ class HostService extends ChangeNotifier {
       audioMethod = prefs.getString('audio_method') ?? 'shizuku';
       await refreshAudioStatus();
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
+      await _startBle();
 
       _server = await HttpServer.bind(
         InternetAddress.anyIPv4,
@@ -146,6 +164,7 @@ class HostService extends ChangeNotifier {
     _localCall = false;
     await _stopAudio();
     await _audioSub?.cancel();
+    _ble.invokeMethod('stop').catchError((_) {});
     _audioSub = null;
     try {
       await _methods.invokeMethod('stopService');
@@ -175,6 +194,7 @@ class HostService extends ChangeNotifier {
     // could not get before (contacts, call log, SMS).
     if (running && missingPermissions.length < before) {
       await _refreshSims();
+      await _startBle();
       for (final ws in _clients.toList()) {
         _sendSims(ws);
         await _sendContacts(ws);
@@ -210,6 +230,7 @@ class HostService extends ChangeNotifier {
     pin = _newPin();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('host_pin', pin);
+    if (running) await _startBle();
     for (final ws in _clients.toList()) {
       await ws.close(4001, 'pin changed');
     }
@@ -406,6 +427,7 @@ class HostService extends ChangeNotifier {
     } else if (type == TrrnProtocol.sms) {
       if (!simSettings.smsOn(subId)) return;
       _log('رسالة من ${fields['from']}');
+      _bleNotify('2|${fields['from'] ?? ''}|${fields['body'] ?? ''}');
     }
     _broadcastToClients(TrrnProtocol.encode(type, fields));
   }
@@ -467,6 +489,8 @@ class HostService extends ChangeNotifier {
     }
     if (_localCall) return;
     final out = next ?? {'state': 'idle', 'number': '', 'subId': subId};
+    if (out['state'] == 'ringing') _bleNotify('1|${out['number'] ?? ''}');
+    if (out['state'] == 'idle') _bleNotify('3|');
     _log('مكالمة: ${out['state']} ${out['number']}');
     _broadcastToClients(TrrnProtocol.encode(TrrnProtocol.call, out));
     _syncAudio();
