@@ -88,14 +88,20 @@ class TrrnApplication : Application() {
         val engine = FlutterEngine(this)
         setUpChannels(engine)
         CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
-        val ble = BleBeacon(this) { command ->
-            mainHandler.post {
-                when (command) {
-                    "A" -> TrrnInCallService.instance?.answer() ?: answer()
-                    "E" -> TrrnInCallService.instance?.end() ?: hangUp()
+        val ble = BleBeacon(
+            this,
+            onCommand = { command ->
+                mainHandler.post {
+                    when (command) {
+                        "A" -> TrrnInCallService.instance?.answer() ?: answer()
+                        "E" -> TrrnInCallService.instance?.end() ?: hangUp()
+                    }
                 }
-            }
-        }
+            },
+            onLink = { linked ->
+                mainHandler.post { events?.success(mapOf("t" to "ble", "linked" to linked)) }
+            },
+        )
         MethodChannel(engine.dartExecutor.binaryMessenger, "trrn/ble").setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> result.success(ble.start(call.argument<String>("pin") ?: ""))

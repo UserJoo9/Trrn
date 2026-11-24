@@ -241,7 +241,11 @@ class _StatusCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  connected ? Icons.link : Icons.link_off,
+                  connected
+                      ? Icons.link
+                      : host.bleLinked
+                      ? Icons.bluetooth_connected
+                      : Icons.link_off,
                   color: scheme.onPrimaryContainer,
                 ),
                 const SizedBox(width: 12),
@@ -256,7 +260,11 @@ class _StatusCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        connected ? 'متوصل دلوقتي' : 'مش متوصل دلوقتي',
+                        connected
+                            ? 'متوصل دلوقتي'
+                            : host.bleLinked
+                            ? 'متوصل بالبلوتوث (التطبيق في الخلفية)'
+                            : 'مش متوصل دلوقتي',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: scheme.onPrimaryContainer.withValues(
                             alpha: 0.8,

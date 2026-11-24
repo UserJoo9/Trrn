@@ -26,6 +26,10 @@ class HostService extends ChangeNotifier {
   static const _audio = MethodChannel('trrn/audio');
   static const _ble = MethodChannel('trrn/ble');
 
+  /// The paired iPhone is linked over Bluetooth (it may be in the background,
+  /// with its Wi-Fi link suspended by iOS).
+  bool bleLinked = false;
+
   /// Bluetooth LE wake channel: wakes the iPhone when Trrn there is in the
   /// background (BleBeacon.kt / BleLink in AppDelegate.swift).
   Future<void> _startBle() async {
@@ -395,6 +399,11 @@ class HostService extends ChangeNotifier {
       for (final ws in _clients.toList()) {
         _sendRecents(ws);
       }
+      return;
+    }
+    if (type == 'ble') {
+      bleLinked = fields['linked'] == true;
+      notifyListeners();
       return;
     }
     if (type == TrrnProtocol.controls) {

@@ -35,7 +35,12 @@ import java.util.UUID
  * The advertisement carries 4 bytes of SHA-256(pairing code), so only the
  * paired iPhone reacts.
  */
-class BleBeacon(private val context: Context, private val onCommand: (String) -> Unit) {
+class BleBeacon(
+    private val context: Context,
+    private val onCommand: (String) -> Unit,
+    /** Whether an iPhone is subscribed over Bluetooth right now. */
+    private val onLink: (Boolean) -> Unit,
+) {
     companion object {
         private const val TAG = "TrrnBle"
         val SERVICE: UUID = UUID.fromString("6f1d0001-6a4e-4c5a-9b1e-7472726e0001")
@@ -71,8 +76,33 @@ class BleBeacon(private val context: Context, private val onCommand: (String) ->
             .all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
     }
 
+    private var pin: String? = null
+    private var watching = false
+
+    /** Starts again by itself when Bluetooth is turned on later. */
+    private fun watchAdapter() {
+        if (watching) return
+        watching = true
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: android.content.Intent) {
+                val state = intent.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)
+                if (state == android.bluetooth.BluetoothAdapter.STATE_ON) pin?.let { start(it) }
+                if (state == android.bluetooth.BluetoothAdapter.STATE_OFF) stop()
+            }
+        }
+        val filter = android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @SuppressLint("UnspecifiedRegisterReceiverFlag")
+            val ignored = context.registerReceiver(receiver, filter)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun start(pin: String): Boolean {
+        this.pin = pin
+        watchAdapter()
         stop()
         val adapter = manager?.adapter ?: return false
         if (!adapter.isEnabled || !allowed()) {
@@ -132,6 +162,7 @@ class BleBeacon(private val context: Context, private val onCommand: (String) ->
         server = null
         event = null
         subscribed.clear()
+        onLink(false)
     }
 
     /** Sends an event to every subscribed iPhone. */
@@ -164,6 +195,7 @@ class BleBeacon(private val context: Context, private val onCommand: (String) ->
             if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
                 subscribed.remove(device)
                 mtu.remove(device.address)
+                onLink(subscribed.isNotEmpty())
             }
         }
 
@@ -187,6 +219,7 @@ class BleBeacon(private val context: Context, private val onCommand: (String) ->
                 if (value != null && value.isNotEmpty() && value[0].toInt() != 0) subscribed.add(device)
                 else subscribed.remove(device)
                 Log.i(TAG, "iPhone ${device.address} subscribed=${subscribed.contains(device)}")
+                onLink(subscribed.isNotEmpty())
             }
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
