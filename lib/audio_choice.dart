@@ -1,45 +1,73 @@
 import 'package:material_ui/material_ui.dart';
 
 /// One choice of how call audio reaches the other phone.
+///
+/// The value 'shizuku' is shown as the basic option without naming the
+/// tool that powers it.
 class AudioChoice {
-  const AudioChoice(this.value, this.title, this.icon);
+  const AudioChoice(this.value, this.title, this.icon, this.info);
   final String value;
   final String title;
   final IconData icon;
 
+  /// What the choice does and its limits, shown from the (i) button.
+  final String info;
+
   static const all = [
-    AudioChoice('none', 'بدون صوت', Icons.volume_off_outlined),
-    AudioChoice('shizuku', 'Shizuku: صوت اللي بيكلمك بس', Icons.bolt_outlined),
+    AudioChoice(
+      'shizuku',
+      'الأساسي',
+      Icons.graphic_eq,
+      'صوت اللي بيكلمك بيوصل للتليفون التاني وتسمعه فيه، وتقدر من التليفون التاني '
+          'تستخدم لوحة الأرقام في المكالمة وتعمل كتم.\n\n'
+          'صوتك إنت لسه بيتسمع من مايك تليفون الخط، لأن أندرويد مش بيسمح لأي تطبيق '
+          'يدخّل صوت جوه المكالمة. علشان الاتجاهين محتاج البوردة.\n\n'
+          'مش محتاج روت، بس محتاج تشغيل خدمة الصوت مرة على تليفون الخط.',
+    ),
     AudioChoice(
       'root',
-      'روت: صوت اللي بيكلمك بس',
+      'روت',
       Icons.admin_panel_settings_outlined,
+      'زي الأساسي بالظبط (صوت اللي بيكلمك ولوحة الأرقام والكتم)، بس شغال بصلاحية '
+          'الروت فمش محتاج تشغيل خدمة الصوت بعد كل ريستارت.\n\n'
+          'بيظهر بس على التليفونات اللي عليها روت.',
     ),
-    AudioChoice('board', 'بوردة ESP32: الاتجاهين', Icons.memory_outlined),
+    AudioChoice(
+      'board',
+      'بوردة ESP32',
+      Icons.memory_outlined,
+      'قطعة صغيرة بتتوصل بتليفون الخط كأنها سماعة بلوتوث، فصوت المكالمة كله '
+          'بيعدّي عليها في الاتجاهين: صوت اللي بيكلمك وصوتك إنت، بجودة المكالمة '
+          'العادية ومن غير أي صلاحيات.\n\nقريبًا.',
+    ),
+    AudioChoice(
+      'none',
+      'بدون صوت',
+      Icons.volume_off_outlined,
+      'صوت المكالمة كله يفضل على تليفون الخط. التليفون التاني بيعرض المكالمة '
+          'ويرد ويقفل بس، ومن غير لوحة أرقام ولا كتم.',
+    ),
   ];
 
-  /// What the choice needs or does, given the SIM phone's state.
-  static String status(String value, String shizuku, bool root) =>
+  /// A one-line state under the choice, given the SIM phone's state.
+  static String status(String value, String service, bool root) =>
       switch (value) {
-        'none' => 'صوت المكالمة كله يفضل على تليفون الخط',
-        'shizuku' => switch (shizuku) {
-          'ready' => 'جاهز. صوت اللي بيكلمك بس بيوصل للتليفون التاني. صوتك إنت بيفضل على مايك تليفون الخط',
-          'no_permission' => 'Shizuku شغال بس محتاج تسمح لـ Trrn',
-          'not_running' => 'افتح تطبيق Shizuku وشغّله (Wireless debugging)',
-          'too_old' => 'حدّث تطبيق Shizuku',
-          _ => 'نزّل Shizuku من Play Store',
+        'shizuku' => switch (service) {
+          'ready' => 'جاهز',
+          'no_permission' => 'محتاج تسمح لـ Trrn',
+          'not_running' => 'خدمة الصوت مش شغالة على تليفون الخط',
+          'too_old' => 'خدمة الصوت محتاجة تحديث',
+          _ => 'خدمة الصوت مش متسطّبة على تليفون الخط',
         },
-        'root' =>
-          root
-              ? 'صوت اللي بيكلمك بس بيوصل للتليفون التاني (زي Shizuku)'
-              : 'مفيش روت على التليفون ده',
-        _ => 'قريبًا: الصوت في الاتجاهين بجودة كاملة',
+        'root' => root ? 'متاح' : 'مفيش روت على التليفون ده',
+        'board' => 'قريبًا',
+        _ => 'الصوت على تليفون الخط',
       };
 
-  static bool usable(String value, String shizuku, bool root) =>
+  static bool usable(String value, String service, bool root) =>
       switch (value) {
         'none' => true,
-        'shizuku' => shizuku == 'ready' || shizuku == 'no_permission',
+        'shizuku' => service == 'ready' || service == 'no_permission',
         'root' => root,
         _ => false,
       };

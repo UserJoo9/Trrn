@@ -516,47 +516,91 @@ class _AudioMethodCard extends StatelessWidget {
   const _AudioMethodCard({required this.host});
   final HostService host;
 
+  void _info(BuildContext context, AudioChoice choice) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: Icon(choice.icon),
+        title: Text(choice.title),
+        content: Text(choice.info),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('تمام'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Card.outlined(
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          for (final choice in AudioChoice.all)
-            ListTile(
-              leading: Icon(
-                host.audioMethod == choice.value
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_unchecked,
-                color: host.audioMethod == choice.value ? scheme.primary : null,
-              ),
-              title: Row(
-                children: [
-                  Icon(choice.icon, size: 18),
-                  const SizedBox(width: 8),
-                  Flexible(child: Text(choice.title)),
-                ],
-              ),
-              subtitle: Text(
-                AudioChoice.status(
+          for (final (i, choice) in AudioChoice.all.indexed) ...[
+            if (i > 0) const Divider(height: 1, indent: 72),
+            Builder(
+              builder: (context) {
+                final selected = host.audioMethod == choice.value;
+                final usable = AudioChoice.usable(
                   choice.value,
                   host.shizukuState,
                   host.rootAvailable,
-                ),
-              ),
-              enabled: AudioChoice.usable(
-                choice.value,
-                host.shizukuState,
-                host.rootAvailable,
-              ),
-              onTap: () => host.setAudioMethod(choice.value),
+                );
+                return ListTile(
+                  contentPadding: const EdgeInsetsDirectional.only(
+                    start: 16,
+                    end: 4,
+                  ),
+                  enabled: usable,
+                  selected: selected,
+                  leading: CircleAvatar(
+                    backgroundColor: selected
+                        ? scheme.primaryContainer
+                        : scheme.surfaceContainerHighest,
+                    foregroundColor: selected
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
+                    child: Icon(choice.icon, size: 20),
+                  ),
+                  title: Text(choice.title),
+                  subtitle: Text(
+                    AudioChoice.status(
+                      choice.value,
+                      host.shizukuState,
+                      host.rootAvailable,
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (selected)
+                        Icon(Icons.check_circle, color: scheme.primary),
+                      IconButton(
+                        tooltip: 'الاختيار ده بيعمل إيه',
+                        icon: const Icon(Icons.info_outline),
+                        onPressed: () => _info(context, choice),
+                      ),
+                    ],
+                  ),
+                  onTap: usable
+                      ? () => host.setAudioMethod(choice.value)
+                      : null,
+                );
+              },
             ),
-          if (host.audioStreaming)
+          ],
+          if (host.audioStreaming) ...[
+            const Divider(height: 1),
             ListTile(
               leading: Icon(Icons.graphic_eq, color: scheme.primary),
               title: const Text('صوت المكالمة رايح للتليفون التاني دلوقتي'),
             ),
+          ],
         ],
       ),
     );

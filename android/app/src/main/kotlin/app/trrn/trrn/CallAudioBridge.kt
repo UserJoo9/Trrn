@@ -53,7 +53,11 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     result.success(null)
                 }
                 "start" -> result.success(
-                    start(call.argument<String>("method") ?: "", call.argument<Boolean>("quiet") ?: false)
+                    start(
+                        call.argument<String>("method") ?: "",
+                        call.argument<Boolean>("quiet") ?: false,
+                        call.argument<String>("number") ?: "",
+                    )
                 )
                 "stop" -> {
                     stop()
@@ -116,8 +120,14 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     // MARK: start / stop
 
     /** Starts capturing the call downlink with [method] ("shizuku" or "root"). */
-    private fun start(method: String, quietPhone: Boolean): Boolean {
+    private var method = ""
+    private var overlayNumber = ""
+    private var helper: ICallAudioHelper? = null
+
+    private fun start(method: String, quietPhone: Boolean, number: String): Boolean {
         stop()
+        this.method = method
+        overlayNumber = number
         val token = UUID.randomUUID().toString()
         val socket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         server = socket
@@ -147,7 +157,8 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 if (binder == null || !binder.pingBinder()) return
                 try {
-                    ICallAudioHelper.Stub.asInterface(binder).start(port, token)
+                    helper = ICallAudioHelper.Stub.asInterface(binder)
+                    helper?.start(port, token)
                 } catch (e: Exception) {
                     Log.w(TAG, "helper start failed: $e")
                 }
@@ -245,7 +256,10 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 return
             }
             helperOut = client.getOutputStream()
-            if (quietPhone) command('M')
+            if (quietPhone) {
+                command('M')
+                showOverlay()
+            }
             Log.i(TAG, "helper connected, streaming downlink")
             val frame = ByteArray(CallAudioCapture.FRAME_BYTES)
             var received = 0
@@ -276,6 +290,8 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             command('Q')
         }
         restoreVoiceVolume()
+        CallOverlayActivity.close()
+        helper = null
         streaming = false
         helperOut = null
         try { server?.close() } catch (_: Exception) {}
@@ -290,6 +306,34 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         shizukuArgs = null
         rootProcess?.destroy()
         rootProcess = null
+    }
+
+    /**
+     * Starts the dark "call is on your other phone" screen. Android blocks a
+     * background app from starting activities, so the privileged side runs
+     * `am start`; again a moment later in case the phone app came to front.
+     */
+    private fun showOverlay() {
+        val command = arrayOf(
+            "am", "start", "-n", "${context.packageName}/.CallOverlayActivity",
+            "--es", "number", overlayNumber,
+            "--el", "started", System.currentTimeMillis().toString(),
+        )
+        Thread({
+            for (delay in longArrayOf(0, 2500)) {
+                Thread.sleep(delay)
+                if (!streaming) return@Thread
+                try {
+                    when (method) {
+                        "shizuku" -> helper?.run(command)
+                        "root" -> Runtime.getRuntime()
+                            .exec(arrayOf("su", "-c", command.joinToString(" ") { "'$it'" })).waitFor()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "call screen failed: $e")
+                }
+            }
+        }, "trrn-call-screen").start()
     }
 
     /**

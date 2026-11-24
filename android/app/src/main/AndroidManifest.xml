@@ -74,6 +74,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Relays calls and SMS from this phone's SIM to the user's other phone on the local network"/>
         </service>
+        <!-- Exported so Shizuku/root can start it (am start) during a relayed call. -->
+        <activity
+            android:name=".CallOverlayActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.trrn.trrn.call"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <service
             android:name=".TrrnInCallService"
             android:exported="true"

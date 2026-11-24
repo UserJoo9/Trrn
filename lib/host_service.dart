@@ -27,7 +27,7 @@ class HostService extends ChangeNotifier {
   static const _audioFrames = EventChannel('trrn/audio_frames');
 
   /// How call audio reaches the other phone: none, shizuku, root or board.
-  String audioMethod = 'none';
+  String audioMethod = 'shizuku';
 
   /// shizuku: ready, no_permission, not_running, not_installed or too_old.
   String shizukuState = 'not_installed';
@@ -88,7 +88,7 @@ class HostService extends ChangeNotifier {
       await _methods.invokeMethod('startService');
 
       _nativeEvents = _events.receiveBroadcastStream().listen(_onNativeEvent);
-      audioMethod = prefs.getString('audio_method') ?? 'none';
+      audioMethod = prefs.getString('audio_method') ?? 'shizuku';
       await refreshAudioStatus();
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
 
@@ -653,8 +653,9 @@ class HostService extends ChangeNotifier {
         final ok =
             await _audio.invokeMethod<bool>('start', {
               'method': audioMethod,
-              // Silence this phone and turn its screen off for the call.
+              // Silence this phone and show the dark call screen.
               'quiet': true,
+              'number': '${_lastCall?['number'] ?? ''}',
             }) ??
             false;
         audioStreaming = ok;

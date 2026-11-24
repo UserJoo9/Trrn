@@ -130,8 +130,13 @@ struct InCallView: View {
       VStack(spacing: 0) {
         header.padding(.top, 48)
         Spacer()
-        if model.keypad { keypad } else { grid }
-        Spacer()
+        if model.keypad {
+          // Low on the screen, within reach of the thumb.
+          keypad.padding(.bottom, 28)
+        } else {
+          grid
+          Spacer()
+        }
         endButton.padding(.bottom, 40)
       }
       .padding(.horizontal, 24)
@@ -198,15 +203,14 @@ struct InCallView: View {
             .modifier(GlassShape(round: true, tint: nil))
           Text("الصوت").font(.footnote)
         }
-        if model.canHold {
-          CallButton(symbol: "pause.fill", label: "انتظار", on: model.held, enabled: model.controls) {
-            model.held.toggle()
-            send("hold", model.held)
-          }
+        // Always in the same place; greyed out when the call cannot be held.
+        CallButton(symbol: "pause.fill", label: "انتظار", on: model.held, enabled: model.controls && model.canHold) {
+          model.held.toggle()
+          send("hold", model.held)
         }
       }
       if !model.controls {
-        Text("الكتم ولوحة الأرقام محتاجين Shizuku أو روت على تليفون الخط")
+        Text("الكتم ولوحة الأرقام محتاجين طريقة الصوت الأساسية أو الروت على تليفون الخط")
           .font(.footnote)
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
@@ -861,19 +865,25 @@ final class TabBarModel: ObservableObject {
         badge: item["badge"] as? Int ?? 0
       )
     }
-    selected = params["selected"] as? Int ?? selected
+    let next = params["selected"] as? Int ?? selected
+    if next != selected {
+      withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { selected = next }
+    }
   }
 }
 
 struct GlassTabBar: View {
   @ObservedObject var model: TabBarModel
   let onSelect: (Int) -> Void
+  @Namespace private var bubble
 
   var body: some View {
     HStack(spacing: 4) {
       ForEach(model.items) { item in
         Button {
-          model.selected = item.id
+          withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            model.selected = item.id
+          }
           onSelect(item.id)
         } label: {
           VStack(spacing: 2) {
@@ -893,6 +903,14 @@ struct GlassTabBar: View {
           }
           .frame(maxWidth: .infinity, minHeight: 50)
           .foregroundStyle(model.selected == item.id ? Color.accentColor : Color.primary)
+          .background {
+            // The selected tab sits in a Liquid Glass bubble that slides between tabs.
+            if model.selected == item.id {
+              Color.clear
+                .modifier(GlassCapsule())
+                .matchedGeometryEffect(id: "selected", in: bubble)
+            }
+          }
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
