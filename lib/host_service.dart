@@ -185,6 +185,7 @@ class HostService extends ChangeNotifier {
             );
             _log('اتوصل: ${_clientNames[ws]}');
             notifyListeners();
+            await _sendContacts(ws);
           } else {
             ws.add(
               TrrnProtocol.encode(TrrnProtocol.denied, {'reason': 'wrong_pin'}),
@@ -224,6 +225,9 @@ class HostService extends ChangeNotifier {
       case TrrnProtocol.speaker:
         method = 'setSpeaker';
         args = {'on': msg['on'] == true};
+      case TrrnProtocol.contactsGet:
+        await _sendContacts(ws);
+        return;
       default:
         return;
     }
@@ -255,6 +259,17 @@ class HostService extends ChangeNotifier {
       _log('رسالة من ${fields['from']}');
     }
     _broadcastToClients(TrrnProtocol.encode(type, fields));
+  }
+
+  /// Sends this phone's contacts to one client. Skipped quietly without the
+  /// contacts permission.
+  Future<void> _sendContacts(WebSocket ws) async {
+    try {
+      final list = await _methods.invokeListMethod<Object?>('contacts') ?? [];
+      ws.add(TrrnProtocol.encode(TrrnProtocol.contacts, {'list': list}));
+    } on PlatformException catch (e) {
+      _log('الأسماء: ${e.message}');
+    }
   }
 
   Future<void> _sendStatus() async {

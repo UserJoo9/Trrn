@@ -16,6 +16,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -54,6 +55,7 @@ class TrrnApplication : Application() {
             val list = mutableListOf(
                 Manifest.permission.READ_PHONE_STATE,
                 Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_CONTACTS,
                 Manifest.permission.CALL_PHONE,
                 Manifest.permission.RECEIVE_SMS,
                 Manifest.permission.SEND_SMS,
@@ -123,6 +125,7 @@ class TrrnApplication : Application() {
                     )
                     "setSpeaker" -> result.success(setSpeaker(call.argument<Boolean>("on") ?: false))
                     "battery" -> result.success(batteryLevel())
+                    "contacts" -> result.success(contacts())
                     "deviceName" -> result.success("${Build.MANUFACTURER} ${Build.MODEL}")
                     else -> result.notImplemented()
                 }
@@ -246,6 +249,39 @@ class TrrnApplication : Application() {
         }
         audio.isSpeakerphoneOn = on
         return true
+    }
+
+    /** Contacts that have at least one number, as [{name, numbers}]. */
+    private fun contacts(): List<Map<String, Any>> {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("READ_CONTACTS not granted")
+        }
+        val byContact = LinkedHashMap<Long, Pair<String, LinkedHashMap<String, String>>>()
+        contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ),
+            null,
+            null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val name = c.getString(1)?.trim().orEmpty()
+                val number = c.getString(2)?.trim().orEmpty()
+                if (number.isEmpty()) continue
+                val entry = byContact.getOrPut(id) { Pair(name, LinkedHashMap()) }
+                // The same number is often stored twice (with and without +20).
+                val digits = number.filter { it.isDigit() }
+                entry.second.putIfAbsent(digits.takeLast(10), number)
+            }
+        }
+        return byContact.values
+            .filter { it.second.isNotEmpty() }
+            .map { mapOf("name" to it.first.ifEmpty { it.second.values.first() }, "numbers" to it.second.values.toList()) }
     }
 
     private fun batteryLevel(): Int {
