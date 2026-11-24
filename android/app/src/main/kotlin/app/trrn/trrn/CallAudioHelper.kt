@@ -26,7 +26,13 @@ import kotlin.system.exitProcess
  *
  * It talks to the app over a localhost socket:
  *  app <- helper: 16 kHz mono PCM16 frames, 640 bytes each (20 ms);
- *  app -> helper: 'Q' to quit.
+ *  app -> helper: 'M' keep this phone quiet and its screen off for the call,
+ *                 'm' back to normal, 'Q' quit (also back to normal).
+ *
+ * Quiet: the HAL voice volume is set to 0 (AudioSystem.setVoiceVolume),
+ * which silences the earpiece/speaker but not the VOICE_DOWNLINK capture.
+ * It is re-applied while quiet, because Android sets it again on route
+ * changes; normal restores the user's voice-call volume index.
  */
 object CallAudioCapture {
     const val SAMPLE_RATE = 16000
@@ -78,6 +84,7 @@ object CallAudioCapture {
         var socket: Socket? = null
         try {
             val context = PrivilegedContext(systemContext())
+            power = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
             socket = Socket(InetAddress.getLoopbackAddress(), port)
             socket.tcpNoDelay = true
             val out: OutputStream = socket.getOutputStream()
@@ -116,6 +123,7 @@ object CallAudioCapture {
             Log.w(TAG, "call audio stopped: $e")
         } finally {
             running = false
+            setQuiet(false)
             try { record?.stop() } catch (_: Exception) {}
             record?.release()
             try { socket?.close() } catch (_: Exception) {}
@@ -135,16 +143,81 @@ object CallAudioCapture {
         Thread({
             try {
                 while (running) {
-                    val c = input.read()
-                    if (c == -1 || c == 'Q'.code) {
-                        running = false
-                        return@Thread
+                    when (input.read()) {
+                        -1, 'Q'.code -> {
+                            running = false
+                            return@Thread
+                        }
+                        'M'.code -> setQuiet(true)
+                        'm'.code -> setQuiet(false)
                     }
                 }
             } catch (_: Exception) {
                 running = false
             }
         }, "trrn-call-audio-commands").start()
+    }
+
+    // MARK: quiet phone
+
+    private var power: android.os.PowerManager? = null
+    @Volatile private var quiet = false
+    private var quietThread: Thread? = null
+    private var savedIndex = -1
+
+    @SuppressLint("PrivateApi")
+    private fun setVoiceVolume(value: Float) {
+        try {
+            Class.forName("android.media.AudioSystem")
+                .getMethod("setVoiceVolume", Float::class.javaPrimitiveType)
+                .invoke(null, value)
+        } catch (e: Exception) {
+            Log.w(TAG, "setVoiceVolume failed: $e")
+        }
+    }
+
+    private fun shell(command: String): String = try {
+        val p = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        out
+    } catch (e: Exception) {
+        ""
+    }
+
+    /** The voice-call volume index the user set (e.g. 8 of 1..8), or -1. */
+    private fun voiceCallIndex(): Int =
+        Regex("volume is (\\d+)").find(shell("cmd media_session volume --stream 0 --get"))
+            ?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+    @Synchronized
+    private fun setQuiet(on: Boolean) {
+        if (on == quiet) return
+        quiet = on
+        if (on) {
+            savedIndex = voiceCallIndex()
+            Log.i(TAG, "quiet on (voice-call index was $savedIndex)")
+            quietThread = Thread({
+                var lastSleep = 0L
+                while (quiet) {
+                    setVoiceVolume(0f)
+                    // The phone app wakes the screen when a call starts; put it back to sleep.
+                    val now = System.currentTimeMillis()
+                    if (power?.isInteractive == true && now - lastSleep > 2500) {
+                        shell("input keyevent 223")
+                        lastSleep = now
+                    }
+                    try { Thread.sleep(400) } catch (_: InterruptedException) { break }
+                }
+            }, "trrn-quiet").apply { start() }
+        } else {
+            quietThread?.interrupt()
+            quietThread = null
+            // Setting the index again makes Android re-apply the real voice volume.
+            if (savedIndex > 0) shell("cmd media_session volume --stream 0 --set $savedIndex")
+            else setVoiceVolume(1f)
+            Log.i(TAG, "quiet off (voice-call index $savedIndex)")
+        }
     }
 
     /** Entry point when started as root: `su -c "CLASSPATH=<apk> app_process / app.trrn.trrn.CallAudioMain <port> <token>"`. */

@@ -141,6 +141,8 @@ class HostService extends ChangeNotifier {
     running = false;
     _lastCall = null;
     _callBySub.clear();
+    _relayed = false;
+    _localCall = false;
     await _stopAudio();
     await _audioSub?.cancel();
     _audioSub = null;
@@ -226,7 +228,7 @@ class HostService extends ChangeNotifier {
               TrrnProtocol.encode(TrrnProtocol.welcome, {
                 'host': deviceName,
                 'battery': await _battery(),
-                'call': _lastCall?['state'] ?? 'idle',
+                'call': _localCall ? 'idle' : (_lastCall?['state'] ?? 'idle'),
                 'number': _lastCall?['number'] ?? '',
                 'subId': _lastCall?['subId'] ?? -1,
               }),
@@ -268,6 +270,7 @@ class HostService extends ChangeNotifier {
     switch (type) {
       case TrrnProtocol.answer:
         method = 'answer';
+        _relayed = true;
       case TrrnProtocol.hangUp:
         method = 'hangUp';
       case TrrnProtocol.dial:
@@ -277,6 +280,7 @@ class HostService extends ChangeNotifier {
           'subId': _simFor(msg['subId'], simSettings.callSim),
         };
         _dialed = '${msg['number'] ?? ''}';
+        _relayed = true;
       case TrrnProtocol.sendSms:
         method = 'sendSms';
         args = {
@@ -381,6 +385,12 @@ class HostService extends ChangeNotifier {
 
   String _dialed = '';
 
+  /// The current call was dialed or answered from the other phone.
+  bool _relayed = false;
+
+  /// The current call was dialed or answered on this phone itself.
+  bool _localCall = false;
+
   /// Combines the per-SIM call states into the one the clients see: an
   /// active call wins over a ringing one, which wins over idle.
   void _onCallEvent(int subId, Map<String, Object?> fields) {
@@ -402,6 +412,33 @@ class HostService extends ChangeNotifier {
         before?['number'] != next?['number'] ||
         before?['subId'] != next?['subId'];
     if (!changed) return;
+
+    // Calls dialed or answered on this phone itself are left alone: the
+    // other phone is not told about them and nothing is captured or muted.
+    if (next == null) {
+      final wasLocal = _localCall;
+      _localCall = false;
+      _relayed = false;
+      if (wasLocal) {
+        _syncAudio();
+        return;
+      }
+    } else if (next['state'] == 'active' && !_relayed && !_localCall) {
+      _localCall = true;
+      if (before?['state'] == 'ringing') {
+        // Answered here while it rang on the other phone too: stop the ringing there.
+        _broadcastToClients(
+          TrrnProtocol.encode(TrrnProtocol.call, {
+            'state': 'idle',
+            'number': next['number'],
+            'subId': next['subId'],
+          }),
+        );
+      }
+      _log('مكالمة على التليفون ده: ${next['number']}');
+      return;
+    }
+    if (_localCall) return;
     final out = next ?? {'state': 'idle', 'number': '', 'subId': subId};
     _log('مكالمة: ${out['state']} ${out['number']}');
     _broadcastToClients(TrrnProtocol.encode(TrrnProtocol.call, out));
@@ -608,12 +645,17 @@ class HostService extends ChangeNotifier {
     if (_lastCall != null) _sendControls();
     final want =
         _lastCall?['state'] == 'active' &&
+        _relayed &&
         _clients.isNotEmpty &&
         (audioMethod == 'shizuku' || audioMethod == 'root');
     if (want && !audioStreaming) {
       try {
         final ok =
-            await _audio.invokeMethod<bool>('start', {'method': audioMethod}) ??
+            await _audio.invokeMethod<bool>('start', {
+              'method': audioMethod,
+              // Silence this phone and turn its screen off for the call.
+              'quiet': true,
+            }) ??
             false;
         audioStreaming = ok;
         _log(

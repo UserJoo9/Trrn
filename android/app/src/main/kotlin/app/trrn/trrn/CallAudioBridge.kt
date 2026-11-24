@@ -52,7 +52,9 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     requestShizuku()
                     result.success(null)
                 }
-                "start" -> result.success(start(call.argument<String>("method") ?: ""))
+                "start" -> result.success(
+                    start(call.argument<String>("method") ?: "", call.argument<Boolean>("quiet") ?: false)
+                )
                 "stop" -> {
                     stop()
                     result.success(null)
@@ -114,7 +116,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     // MARK: start / stop
 
     /** Starts capturing the call downlink with [method] ("shizuku" or "root"). */
-    private fun start(method: String): Boolean {
+    private fun start(method: String, quietPhone: Boolean): Boolean {
         stop()
         val token = UUID.randomUUID().toString()
         val socket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
@@ -130,7 +132,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             return false
         }
         streaming = true
-        Thread({ accept(socket, token) }, "trrn-audio-accept").start()
+        Thread({ accept(socket, token, quietPhone) }, "trrn-audio-accept").start()
         return true
     }
 
@@ -226,7 +228,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         false
     }
 
-    private fun accept(socket: ServerSocket, token: String) {
+    private fun accept(socket: ServerSocket, token: String, quietPhone: Boolean) {
         try {
             socket.soTimeout = 15000
             val client = socket.accept()
@@ -243,6 +245,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 return
             }
             helperOut = client.getOutputStream()
+            if (quietPhone) command('M')
             Log.i(TAG, "helper connected, streaming downlink")
             val frame = ByteArray(CallAudioCapture.FRAME_BYTES)
             var received = 0
@@ -268,7 +271,11 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     }
 
     fun stop() {
-        if (helperOut != null) command('Q')
+        if (helperOut != null) {
+            command('m')
+            command('Q')
+        }
+        restoreVoiceVolume()
         streaming = false
         helperOut = null
         try { server?.close() } catch (_: Exception) {}
@@ -283,6 +290,20 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         shizukuArgs = null
         rootProcess?.destroy()
         rootProcess = null
+    }
+
+    /**
+     * Safety net if the helper died while the phone was quiet: setting the
+     * voice-call volume to its own value makes Android apply it again.
+     */
+    private fun restoreVoiceVolume() {
+        try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            val stream = android.media.AudioManager.STREAM_VOICE_CALL
+            audio.setStreamVolume(stream, audio.getStreamVolume(stream), 0)
+        } catch (e: Exception) {
+            Log.w(TAG, "restore voice volume failed: $e")
+        }
     }
 
     companion object {
