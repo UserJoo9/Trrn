@@ -238,9 +238,9 @@ struct InCallView: View {
         }
       }
       .environment(\.layoutDirection, .leftToRight)
+      // The digits stay for the whole call, like the Phone app.
       Button("إخفاء") {
         model.keypad = false
-        model.typed = ""
       }
       .font(.body.weight(.semibold))
       .foregroundStyle(.white)
