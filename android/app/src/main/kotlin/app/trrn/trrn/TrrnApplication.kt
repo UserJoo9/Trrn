@@ -26,6 +26,7 @@ import android.provider.Telephony
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.SubscriptionManager
+import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.SmsManager
 import android.telephony.TelephonyManager
@@ -69,6 +70,8 @@ class TrrnApplication : Application() {
                 Manifest.permission.READ_SMS,
                 Manifest.permission.ANSWER_PHONE_CALLS,
             )
+            // Needed to read a SIM's own number on Android 11+.
+            if (Build.VERSION.SDK_INT >= 30) list.add(Manifest.permission.READ_PHONE_NUMBERS)
             if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
             return list.toTypedArray()
         }
@@ -288,35 +291,49 @@ class TrrnApplication : Application() {
         if (simsWatched) return
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
         simsWatched = true
-        subscriptions.addOnSubscriptionsChangedListener(
-            mainExecutor,
-            object : SubscriptionManager.OnSubscriptionsChangedListener() {
-                override fun onSubscriptionsChanged() {
-                    registerCallCallbacks()
-                    events?.success(mapOf("t" to "sims_changed"))
-                }
-            },
-        )
+        val listener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+            override fun onSubscriptionsChanged() {
+                registerCallCallbacks()
+                events?.success(mapOf("t" to "sims_changed"))
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            subscriptions.addOnSubscriptionsChangedListener(mainExecutor, listener)
+        } else {
+            // Before Android 11 the listener runs on the calling thread's looper (main here).
+            @Suppress("DEPRECATION")
+            subscriptions.addOnSubscriptionsChangedListener(listener)
+        }
         registerCallCallbacks()
     }
 
     /** The PhoneAccountHandle Telecom uses for a SIM, to place a call on it. */
     @SuppressLint("MissingPermission")
     private fun accountFor(subId: Int): PhoneAccountHandle? {
-        if (subId < 0 || Build.VERSION.SDK_INT < 30) return null
-        val telephony = getSystemService(TelephonyManager::class.java)
-        return telecom.callCapablePhoneAccounts.firstOrNull {
-            telephony.getSubscriptionId(it) == subId
+        if (subId < 0) return null
+        return telecom.callCapablePhoneAccounts.firstOrNull { subIdOf(it) == subId }
+    }
+
+    /** The subscription id behind a SIM's PhoneAccountHandle, or null. */
+    @SuppressLint("MissingPermission", "HardwareIds")
+    private fun subIdOf(handle: PhoneAccountHandle): Int? {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val id = getSystemService(TelephonyManager::class.java).getSubscriptionId(handle)
+            return if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID) null else id
         }
+        // Before Android 11 the handle id is the SIM's ICCID on most phones,
+        // and the subscription id on some.
+        val infos = subscriptions.activeSubscriptionInfoList ?: return null
+        @Suppress("DEPRECATION")
+        return infos.firstOrNull { it.iccId == handle.id || it.subscriptionId.toString() == handle.id }
+            ?.subscriptionId
     }
 
     /** Maps the call log's PHONE_ACCOUNT_ID to a subscription id. */
     @SuppressLint("MissingPermission")
     private fun subIdsByAccount(): Map<String, Int> {
-        if (Build.VERSION.SDK_INT < 30) return emptyMap()
         return try {
-            val telephony = getSystemService(TelephonyManager::class.java)
-            telecom.callCapablePhoneAccounts.associate { it.id to telephony.getSubscriptionId(it) }
+            telecom.callCapablePhoneAccounts.mapNotNull { h -> subIdOf(h)?.let { h.id to it } }.toMap()
         } catch (e: SecurityException) {
             emptyMap()
         }
@@ -324,7 +341,8 @@ class TrrnApplication : Application() {
 
     // MARK: Call state per SIM
 
-    private val callCallbacks = mutableMapOf<Int, TelephonyCallback>()
+    /** TelephonyCallback on Android 12+, PhoneStateListener before. */
+    private val callCallbacks = mutableMapOf<Int, Any>()
     private var lastNumber = ""
     private var lastNumberAt = 0L
     private var pendingRingSub: Int? = null
@@ -339,42 +357,68 @@ class TrrnApplication : Application() {
     /** One call-state callback per SIM, so each call event says which SIM it is on. */
     @SuppressLint("MissingPermission")
     private fun registerCallCallbacks() {
-        if (Build.VERSION.SDK_INT < 31) return
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
         val active = subscriptions.activeSubscriptionInfoList?.map { it.subscriptionId }?.toSet() ?: emptySet()
         val telephony = getSystemService(TelephonyManager::class.java)
         for (subId in callCallbacks.keys - active) {
-            telephony.unregisterTelephonyCallback(callCallbacks.remove(subId)!!)
+            val old = callCallbacks.remove(subId)
+            if (Build.VERSION.SDK_INT >= 31 && old is TelephonyCallback) {
+                telephony.unregisterTelephonyCallback(old)
+            } else if (old is PhoneStateListener) {
+                @Suppress("DEPRECATION")
+                telephony.listen(old, PhoneStateListener.LISTEN_NONE)
+            }
         }
         for (subId in active - callCallbacks.keys) {
-            val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
-                override fun onCallStateChanged(state: Int) {
-                    when (state) {
-                        TelephonyManager.CALL_STATE_RINGING -> {
-                            val number = recentNumber()
-                            if (number.isNotEmpty()) {
-                                emitCall("ringing", subId, number)
-                            } else {
-                                // The number comes in the PHONE_STATE broadcast; wait a little for it.
-                                pendingRingSub = subId
-                                mainHandler.postDelayed({
-                                    if (pendingRingSub == subId) {
-                                        pendingRingSub = null
-                                        emitCall("ringing", subId, "")
-                                    }
-                                }, 1500)
-                            }
+            val perSim = telephony.createForSubscriptionId(subId)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) = onSimCallState(subId, state)
+                }
+                perSim.registerTelephonyCallback(mainExecutor, callback)
+                callCallbacks[subId] = callback
+            } else {
+                @Suppress("DEPRECATION")
+                // Created on the main thread, so its callbacks run there.
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                        if (!phoneNumber.isNullOrEmpty()) {
+                            lastNumber = phoneNumber
+                            lastNumberAt = System.currentTimeMillis()
                         }
-                        TelephonyManager.CALL_STATE_OFFHOOK -> emitCall("active", subId, recentNumber())
-                        else -> {
-                            if (pendingRingSub == subId) pendingRingSub = null
-                            emitCall("idle", subId, "")
-                        }
+                        onSimCallState(subId, state)
                     }
                 }
+                @Suppress("DEPRECATION")
+                perSim.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                callCallbacks[subId] = listener
             }
-            telephony.createForSubscriptionId(subId).registerTelephonyCallback(mainExecutor, callback)
-            callCallbacks[subId] = callback
+        }
+    }
+
+    private fun onSimCallState(subId: Int, state: Int) {
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> {
+                val number = recentNumber()
+                if (number.isNotEmpty()) {
+                    emitCall("ringing", subId, number)
+                } else {
+                    // The number comes in the PHONE_STATE broadcast; wait a little for it.
+                    pendingRingSub = subId
+                    mainHandler.postDelayed({
+                        if (pendingRingSub == subId) {
+                            pendingRingSub = null
+                            emitCall("ringing", subId, "")
+                        }
+                    }, 1500)
+                }
+            }
+            TelephonyManager.CALL_STATE_OFFHOOK -> emitCall("active", subId, recentNumber())
+            else -> {
+                if (pendingRingSub == subId) pendingRingSub = null
+                emitCall("idle", subId, "")
+            }
         }
     }
 
@@ -528,6 +572,9 @@ class TrrnApplication : Application() {
         }
     }
 
+    // Before Android 13 there is no "not exported" flag; the sent intents are
+    // explicit (setPackage) and immutable, so only this app can send them.
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun registerSentReceiver() {
         if (sentReceiverRegistered) return
         sentReceiverRegistered = true
@@ -624,7 +671,6 @@ class TrrnApplication : Application() {
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     private fun hangUp(): Boolean {
-        if (Build.VERSION.SDK_INT < 28) return false
         return telecom.endCall()
     }
 
