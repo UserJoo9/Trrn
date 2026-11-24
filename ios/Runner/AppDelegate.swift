@@ -1369,6 +1369,7 @@ final class ChatModel: ObservableObject {
     let status: String
     let ref: String
     let otp: String
+    let error: String
   }
 
   struct Sim: Identifiable {
@@ -1408,7 +1409,8 @@ final class ChatModel: ObservableObject {
           outgoing: m["outgoing"] as? Bool ?? false,
           status: m["status"] as? String ?? "sent",
           ref: m["ref"] as? String ?? "",
-          otp: m["otp"] as? String ?? ""
+          otp: m["otp"] as? String ?? "",
+          error: m["error"] as? String ?? ""
         )
       }
     }
@@ -1609,6 +1611,9 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
       }
+      // Sent on the right, received on the left, like Messages on an
+      // English iPhone; each bubble's text keeps its own direction.
+      .environment(\.layoutDirection, .leftToRight)
       .modifier(DismissKeyboardOnScroll())
       .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
       .onChange(of: model.messages.count) { _ in
@@ -1620,6 +1625,9 @@ struct ChatView: View {
   private func bubble(_ m: ChatModel.Message, last: Bool) -> some View {
     VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 3) {
       Text(m.body)
+        .multilineTextAlignment(Self.isRTL(m.body) ? .trailing : .leading)
+        .environment(\.layoutDirection, Self.isRTL(m.body) ? .rightToLeft : .leftToRight)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .foregroundStyle(m.outgoing ? Color.white : Color.primary)
@@ -1627,7 +1635,6 @@ struct ChatView: View {
           RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(m.outgoing ? Color.green : Color(uiColor: .systemGray5))
         )
-        .opacity(m.status == "sending" ? 0.6 : 1)
         .contextMenu {
           Button { UIPasteboard.general.string = m.body } label: {
             Label("نسخ", systemImage: "doc.on.doc")
@@ -1650,10 +1657,14 @@ struct ChatView: View {
         .modifier(GlassCapsule())
       }
       if m.outgoing && m.status == "failed" {
-        Button { send("retry", m.ref) } label: {
-          Label("ما اتبعتتش · ابعت تاني", systemImage: "exclamationmark.circle.fill")
-            .font(.caption)
-            .foregroundStyle(.red)
+        Button { send("retry", m.id) } label: {
+          Label(
+            m.error.isEmpty ? "ما اتبعتتش · ابعت تاني" : "ما اتبعتتش (\(m.error)) · ابعت تاني",
+            systemImage: "exclamationmark.circle.fill"
+          )
+          .font(.caption)
+          .foregroundStyle(.red)
+          .environment(\.layoutDirection, .rightToLeft)
         }
         .buttonStyle(.plain)
       } else if m.outgoing && (last || m.status == "sending") {
@@ -1664,6 +1675,16 @@ struct ChatView: View {
     }
     .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
     .padding(m.outgoing ? .leading : .trailing, 48)
+  }
+
+  /// Whether a message starts in a right-to-left script (Arabic).
+  static func isRTL(_ text: String) -> Bool {
+    for scalar in text.unicodeScalars {
+      if CharacterSet.letters.contains(scalar) {
+        return (0x0590...0x08FF).contains(scalar.value) || (0xFB1D...0xFEFF).contains(scalar.value)
+      }
+    }
+    return false
   }
 
   private var inputBar: some View {

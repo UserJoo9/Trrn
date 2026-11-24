@@ -65,6 +65,7 @@ class Sms {
     required this.status,
     required this.subId,
     this.ref = '',
+    this.error = '',
   });
 
   factory Sms.fromJson(Object? json) {
@@ -81,6 +82,7 @@ class Sms {
       status: '${map['status'] ?? 'sent'}',
       subId: (map['subId'] as num?)?.toInt() ?? -1,
       ref: '${map['ref'] ?? ''}',
+      error: '${map['error'] ?? ''}',
     );
   }
 
@@ -96,7 +98,13 @@ class Sms {
   final int subId;
   final String ref;
 
-  Sms copyWith({String? status}) => Sms(
+  /// Why sending failed, from the SIM phone.
+  final String error;
+
+  /// Identifies the message in a conversation, sent or pending.
+  String get key => id >= 0 ? 'id$id' : 'ref$ref';
+
+  Sms copyWith({String? status, String? error}) => Sms(
     id: id,
     threadId: threadId,
     address: address,
@@ -106,6 +114,7 @@ class Sms {
     status: status ?? this.status,
     subId: subId,
     ref: ref,
+    error: error ?? this.error,
   );
 
   Map<String, Object?> toJson() => {
@@ -118,6 +127,7 @@ class Sms {
     'status': status,
     'subId': subId,
     'ref': ref,
+    'error': error,
   };
 }
 
@@ -250,9 +260,11 @@ class MessagesBook {
 
   Sms? pending(String ref) => _pending.where((p) => p.ref == ref).firstOrNull;
 
-  void setStatus(String ref, String status) {
+  void setStatus(String ref, String status, {String error = ''}) {
     final i = _pending.indexWhere((p) => p.ref == ref);
-    if (i >= 0) _pending[i] = _pending[i].copyWith(status: status);
+    if (i >= 0) {
+      _pending[i] = _pending[i].copyWith(status: status, error: error);
+    }
   }
 
   void removePending(String ref) => _pending.removeWhere((p) => p.ref == ref);

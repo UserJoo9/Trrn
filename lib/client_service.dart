@@ -242,7 +242,11 @@ class ClientService extends ChangeNotifier {
             .then((_) => notifyListeners());
       case TrrnProtocol.smsStatus:
         final ref = '${msg['ref'] ?? ''}';
-        messages.setStatus(ref, '${msg['status'] ?? 'sent'}');
+        messages.setStatus(
+          ref,
+          '${msg['status'] ?? 'sent'}',
+          error: '${msg['error'] ?? ''}',
+        );
         if (msg['status'] == 'sent') _requestThread();
       case TrrnProtocol.result:
         if (msg['ok'] != true) {
@@ -416,7 +420,33 @@ class ClientService extends ChangeNotifier {
       'subId': ?subId,
       'ref': ref,
     });
+    // Never leave a message "sending" forever (link dropped, no reply).
+    Timer(const Duration(seconds: 60), () {
+      if (messages.pending(ref)?.status == 'sending') {
+        messages.setStatus(ref, 'failed', error: 'ما وصلش رد من تليفون الخط');
+        notifyListeners();
+      }
+    });
     notifyListeners();
+  }
+
+  /// Sends a failed message again: one being sent from here, or one the SIM
+  /// phone's database marks as failed.
+  void retryMessage(String key) {
+    final address = openAddress.isNotEmpty
+        ? openAddress
+        : (messages.threads
+                  .where((t) => t.threadId == openThreadId)
+                  .firstOrNull
+                  ?.address ??
+              '');
+    final m = messages
+        .messagesFor(openThreadId, address)
+        .where((m) => m.key == key)
+        .firstOrNull;
+    if (m == null) return;
+    if (m.ref.isNotEmpty) messages.removePending(m.ref);
+    sendSms(m.address, m.body, subId: m.subId >= 0 ? m.subId : null);
   }
 
   /// Sends a failed message again.

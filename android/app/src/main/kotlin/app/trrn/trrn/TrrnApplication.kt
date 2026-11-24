@@ -554,21 +554,33 @@ class TrrnApplication : Application() {
 
     private val sentAction = "app.trrn.trrn.SMS_SENT"
     private val pendingParts = mutableMapOf<String, Int>()
-    private val failedRefs = mutableSetOf<String>()
+    private val failedRefs = mutableMapOf<String, String>()
     private var sentReceiverRegistered = false
 
     private val sentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val ref = intent.getStringExtra("ref") ?: return
-            if (resultCode != android.app.Activity.RESULT_OK) failedRefs.add(ref)
+            val code = resultCode
+            val errorCode = intent.getIntExtra("errorCode", -1)
+            android.util.Log.i("Trrn", "SMS part sent: ref=$ref resultCode=$code errorCode=$errorCode")
+            if (code != android.app.Activity.RESULT_OK) {
+                failedRefs[ref] = smsError(code) + if (errorCode > 0) " ($errorCode)" else ""
+            }
             val left = (pendingParts[ref] ?: 1) - 1
             if (left > 0) {
                 pendingParts[ref] = left
                 return
             }
             pendingParts.remove(ref)
-            val failed = failedRefs.remove(ref)
-            events?.success(mapOf("t" to "sms_status", "ref" to ref, "status" to if (failed) "failed" else "sent"))
+            val error = failedRefs.remove(ref)
+            events?.success(
+                mapOf(
+                    "t" to "sms_status",
+                    "ref" to ref,
+                    "status" to if (error != null) "failed" else "sent",
+                    "error" to (error ?: ""),
+                )
+            )
         }
     }
 
@@ -578,7 +590,7 @@ class TrrnApplication : Application() {
     private fun registerSentReceiver() {
         if (sentReceiverRegistered) return
         sentReceiverRegistered = true
-        val filter = IntentFilter(sentAction)
+        val filter = IntentFilter(sentAction).apply { addDataScheme("trrn-sms") }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(sentReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -586,7 +598,33 @@ class TrrnApplication : Application() {
         }
     }
 
-    private var sentRequest = 0
+    /** Request codes for the sent intents; seeded so they do not repeat after a restart. */
+    private var sentRequest = (System.currentTimeMillis() and 0x3fffffff).toInt()
+
+    /** SmsManager result codes in words, for the other phone. */
+    private fun smsError(code: Int): String = when (code) {
+        SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "الشبكة رفضت الرسالة"
+        SmsManager.RESULT_ERROR_RADIO_OFF -> "الشبكة مقفولة"
+        SmsManager.RESULT_ERROR_NULL_PDU -> "الرسالة فيها مشكلة"
+        SmsManager.RESULT_ERROR_NO_SERVICE -> "مفيش شبكة"
+        SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "رسايل كتير ورا بعض"
+        SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+        SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "الرقم المختصر ده مش مسموح"
+        else -> "خطأ $code"
+    }
+
+    /** The SIM to send from: the chosen one, else Android's default SMS SIM, else the only SIM. */
+    @SuppressLint("MissingPermission")
+    private fun smsSubId(requested: Int): Int {
+        if (requested >= 0) return requested
+        val fallback = SubscriptionManager.getDefaultSmsSubscriptionId()
+        if (fallback != SubscriptionManager.INVALID_SUBSCRIPTION_ID) return fallback
+        return try {
+            subscriptions.activeSubscriptionInfoList?.singleOrNull()?.subscriptionId ?: -1
+        } catch (e: SecurityException) {
+            -1
+        }
+    }
 
     private fun registerReceivers() {
         observeCallLog()
@@ -686,8 +724,10 @@ class TrrnApplication : Application() {
     }
 
     @Suppress("DEPRECATION")
-    private fun sendSms(to: String, body: String, subId: Int, ref: String): Boolean {
+    private fun sendSms(to: String, body: String, requestedSubId: Int, ref: String): Boolean {
         if (to.isBlank() || body.isBlank()) return false
+        val subId = smsSubId(requestedSubId)
+        android.util.Log.i("Trrn", "SMS send: ref=$ref subId=$subId (asked $requestedSubId) length=${body.length}")
         val sms: SmsManager = when {
             subId >= 0 && Build.VERSION.SDK_INT >= 31 ->
                 getSystemService(SmsManager::class.java).createForSubscriptionId(subId)
@@ -700,11 +740,16 @@ class TrrnApplication : Application() {
         if (ref.isNotEmpty()) {
             registerSentReceiver()
             pendingParts[ref] = parts.size
-            sent = ArrayList(parts.indices.map {
+            sent = ArrayList(parts.indices.map { part ->
+                // A distinct data URI per part keeps every PendingIntent separate.
+                val intent = Intent(sentAction)
+                    .setPackage(packageName)
+                    .setData(Uri.parse("trrn-sms://$ref/$part"))
+                    .putExtra("ref", ref)
                 android.app.PendingIntent.getBroadcast(
                     this,
                     sentRequest++,
-                    Intent(sentAction).setPackage(packageName).putExtra("ref", ref),
+                    intent,
                     android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_ONE_SHOT,
                 )
             })

@@ -149,7 +149,8 @@ Future<void> openChat(
 }
 
 Map<String, Object?> _messageJson(Sms m) => {
-  'key': m.id >= 0 ? 'id${m.id}' : 'ref${m.ref}',
+  'key': m.key,
+  'error': m.error,
   'body': m.body,
   'ts': m.time.millisecondsSinceEpoch,
   'outgoing': m.outgoing,
@@ -234,7 +235,7 @@ class _NativeChat {
           subId: (map['subId'] as num?)?.toInt(),
         );
       case 'retry':
-        client.retrySms('$args');
+        client.retryMessage('$args');
       case 'loadMore':
         client.loadOlder();
       case 'select':
@@ -580,10 +581,12 @@ class _ChatPageState extends State<_ChatPage> {
               ),
             if (m.outgoing && m.status == 'failed')
               TextButton.icon(
-                onPressed: () => client.retrySms(m.ref),
+                onPressed: () => client.retryMessage(m.key),
                 icon: Icon(Icons.error_outline, color: scheme.error),
                 label: Text(
-                  'ما اتبعتتش · ابعت تاني',
+                  m.error.isEmpty
+                      ? 'ما اتبعتتش · ابعت تاني'
+                      : 'ما اتبعتتش (${m.error}) · ابعت تاني',
                   style: TextStyle(color: scheme.error),
                 ),
               )
