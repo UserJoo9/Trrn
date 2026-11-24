@@ -176,4 +176,11 @@ class CallAudioHelperService() : ICallAudioHelper.Stub() {
     override fun start(port: Int, token: String) = CallAudioCapture.start(port, token)
 
     override fun stop() = CallAudioCapture.stop()
+
+    override fun run(command: Array<String>): Int = try {
+        Runtime.getRuntime().exec(command).waitFor()
+    } catch (e: Exception) {
+        Log.w("TrrnAudio", "run failed: $e")
+        -1
+    }
 }

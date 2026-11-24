@@ -7,7 +7,13 @@ import 'package:flutter/services.dart';
 ///
 /// Only used on iOS; on Android the app shows its own call screen.
 class CallKit {
-  CallKit({required this.onAnswer, required this.onEnd}) {
+  CallKit({
+    required this.onAnswer,
+    required this.onEnd,
+    required this.onMute,
+    required this.onHold,
+    required this.onDtmf,
+  }) {
     if (!enabled) return;
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -15,6 +21,12 @@ class CallKit {
           onAnswer();
         case 'end':
           onEnd();
+        case 'mute':
+          onMute(call.arguments == true);
+        case 'hold':
+          onHold(call.arguments == true);
+        case 'dtmf':
+          onDtmf('${call.arguments}');
       }
     });
   }
@@ -27,6 +39,14 @@ class CallKit {
 
   /// The user declined or hung up in the CallKit screen.
   final void Function() onEnd;
+
+  /// Mute, hold or a keypad tone from the system call screen.
+  final void Function(bool) onMute;
+  final void Function(bool) onHold;
+  final void Function(String) onDtmf;
+
+  /// Keeps the system call screen's mute button in step.
+  Future<void> setMuted(bool on) => _invoke('setMuted', {'on': on});
 
   Future<void> incoming(String number, String name) =>
       _invoke('incoming', {'number': number, 'name': name});

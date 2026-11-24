@@ -285,6 +285,15 @@ class HostService extends ChangeNotifier {
           'subId': _simFor(msg['subId'], simSettings.smsSim),
           'ref': '${msg['ref'] ?? ''}',
         };
+      case TrrnProtocol.dtmf:
+        method = 'dtmf';
+        args = {'digit': '${msg['digit'] ?? ''}'};
+      case TrrnProtocol.mute:
+        method = 'mute';
+        args = {'on': msg['on'] == true};
+      case TrrnProtocol.hold:
+        method = 'hold';
+        args = {'on': msg['on'] == true};
       case TrrnProtocol.audioSettings:
         await setAudioMethod('${msg['method'] ?? 'none'}');
         return;
@@ -334,6 +343,10 @@ class HostService extends ChangeNotifier {
       for (final ws in _clients.toList()) {
         _sendRecents(ws);
       }
+      return;
+    }
+    if (type == TrrnProtocol.controls) {
+      _sendControls();
       return;
     }
     if (type == 'sms_changed') {
@@ -549,8 +562,50 @@ class HostService extends ChangeNotifier {
     _syncAudio();
   }
 
+  bool _companionAsked = false;
+
+  /// Registers Trrn as a call companion through Shizuku or root, once, so
+  /// the other phone gets keypad tones, mute and hold.
+  Future<void> _enableCompanion() async {
+    if (_companionAsked) return;
+    if (audioMethod != 'shizuku' && audioMethod != 'root') return;
+    if (audioMethod == 'shizuku' && shizukuState != 'ready') return;
+    _companionAsked = true;
+    try {
+      final ok =
+          await _audio.invokeMethod<bool>('enableCompanion', {
+            'method': audioMethod,
+          }) ??
+          false;
+      _log(ok ? 'التحكم في المكالمة: جاهز' : 'التحكم في المكالمة: ما اشتغلش');
+      if (!ok) _companionAsked = false;
+    } on PlatformException catch (e) {
+      _companionAsked = false;
+      _log('التحكم في المكالمة: ${e.message}');
+    }
+  }
+
+  /// Sends the in-call controls state (mute, hold, keypad) to clients.
+  Future<void> _sendControls() async {
+    try {
+      final c = await _methods.invokeMapMethod<String, Object?>('callControls');
+      _broadcastToClients(
+        TrrnProtocol.encode(TrrnProtocol.controls, {
+          'available': c?['bound'] == true,
+          'muted': c?['muted'] == true,
+          'held': c?['held'] == true,
+          'canHold': c?['canHold'] == true,
+        }),
+      );
+    } on PlatformException {
+      // No controls.
+    }
+  }
+
   /// Streams call audio while a call is active and a client is connected.
   Future<void> _syncAudio() async {
+    await _enableCompanion();
+    if (_lastCall != null) _sendControls();
     final want =
         _lastCall?['state'] == 'active' &&
         _clients.isNotEmpty &&

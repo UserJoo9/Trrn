@@ -7,6 +7,7 @@ import '../callkit.dart';
 import '../client_service.dart';
 import '../ui/audio_ui.dart';
 import '../ui/glass.dart';
+import '../ui/incall_ui.dart';
 import '../ui/messages_ui.dart';
 import '../ui/phone_views.dart';
 import '../ui/sim_ui.dart';
@@ -23,6 +24,7 @@ class ClientScreen extends StatefulWidget {
 
 class _ClientScreenState extends State<ClientScreen> {
   final _client = ClientService();
+  late final _inCall = NativeInCall(_client);
   // Tabs in the Phone app's order: recents, contacts, keypad, then messages.
   int _tab = 2;
 
@@ -82,11 +84,13 @@ class _ClientScreenState extends State<ClientScreen> {
     // Demo limitation: iOS suspends the app in the background, so keep it open.
     WakelockPlus.enable();
     _client.init();
+    _inCall;
   }
 
   @override
   void dispose() {
     WakelockPlus.disable();
+    _inCall.dispose();
     _client.dispose();
     super.dispose();
   }
@@ -102,13 +106,10 @@ class _ClientScreenState extends State<ClientScreen> {
             onChangeRole: widget.onChangeRole,
           );
         }
-        // On the iPhone, CallKit rings for incoming calls. Once a call is
-        // under way iOS only shows a green pill while the app is open (it
-        // never shows its full screen for outgoing calls), so the app shows
-        // its own call screen then.
-        final showCall = CallKit.enabled
-            ? _client.call == CallState.active
-            : _client.call != CallState.idle;
+        // On the iPhone, CallKit rings for incoming calls and the native
+        // in-call screen (NativeInCall) covers the call itself.
+        // The iPhone shows its native in-call screen (NativeInCall).
+        final showCall = !CallKit.enabled && _client.call != CallState.idle;
         if (showCall) return _CallView(client: _client);
         // Calls missed while Recents is open count as seen.
         if (_tab == 0 && _client.recents.unseenMissed > 0) {

@@ -84,6 +84,11 @@ class TrrnApplication : Application() {
         val engine = FlutterEngine(this)
         setUpChannels(engine)
         CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
+        TrrnInCallService.onStateChanged = { muted, held ->
+            mainHandler.post {
+                events?.success(mapOf("t" to "controls", "muted" to muted, "held" to held))
+            }
+        }
         VoiceEngine(this, engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
@@ -130,8 +135,24 @@ class TrrnApplication : Application() {
                         result.success(true)
                     }
                     "requestIgnoreBatteryOptimizations" -> result.success(requestIgnoreBatteryOptimizations())
-                    "answer" -> result.success(answer())
-                    "hangUp" -> result.success(hangUp())
+                    "answer" -> result.success(TrrnInCallService.instance?.answer() ?: answer())
+                    "hangUp" -> result.success(TrrnInCallService.instance?.end() ?: hangUp())
+                    "dtmf" -> result.success(
+                        TrrnInCallService.instance?.dtmf((call.argument<String>("digit") ?: "").firstOrNull() ?: ' ')
+                            ?: false
+                    )
+                    "mute" -> result.success(TrrnInCallService.instance?.mute(call.argument<Boolean>("on") ?: false) ?: false)
+                    "hold" -> result.success(TrrnInCallService.instance?.hold(call.argument<Boolean>("on") ?: false) ?: false)
+                    "callControls" -> result.success(
+                        TrrnInCallService.instance.let {
+                            mapOf(
+                                "bound" to (it != null),
+                                "muted" to (it?.muted ?: false),
+                                "held" to (it?.held ?: false),
+                                "canHold" to (it?.canHold ?: false),
+                            )
+                        }
+                    )
                     "dial" -> result.success(
                         dial(call.argument<String>("number") ?: "", call.argument<Int>("subId") ?: -1)
                     )

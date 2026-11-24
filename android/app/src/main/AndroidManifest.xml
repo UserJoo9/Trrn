@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <uses-permission android:name="android.permission.CALL_PHONE"/>
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+    <!-- Companion in-call service: keypad tones, mute and hold for the other phone. -->
+    <uses-permission android:name="android.permission.CALL_COMPANION_APP"/>
     <uses-permission android:name="android.permission.RECEIVE_SMS"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
     <uses-permission android:name="android.permission.READ_SMS"/>
@@ -66,6 +68,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Relays calls and SMS from this phone's SIM to the user's other phone on the local network"/>
+        </service>
+        <service
+            android:name=".TrrnInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.InCallService"/>
+            </intent-filter>
         </service>
         <receiver
             android:name=".BootReceiver"

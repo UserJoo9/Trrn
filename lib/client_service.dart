@@ -63,6 +63,12 @@ class ClientService extends ChangeNotifier {
   /// Whether the SIM phone can put this phone's voice into the call.
   bool audioUplink = false;
 
+  /// In-call controls on the SIM phone (keypad tones, mute, hold).
+  bool controlsAvailable = false;
+  bool muted = false;
+  bool held = false;
+  bool canHold = false;
+
   late final Voice _voice = Voice(
     onMic: (frame) {
       if (!audioStreaming || !audioUplink || call != CallState.active) return;
@@ -77,6 +83,9 @@ class ClientService extends ChangeNotifier {
     onEnd: () {
       if (call != CallState.idle) hangUp();
     },
+    onMute: setMute,
+    onHold: setHold,
+    onDtmf: sendDtmf,
   );
 
   String? _address;
@@ -231,6 +240,12 @@ class ClientService extends ChangeNotifier {
         _wantConnected = false;
       case TrrnProtocol.status:
         hostBattery = (msg['battery'] as num?)?.toInt() ?? hostBattery;
+      case TrrnProtocol.controls:
+        controlsAvailable = msg['available'] == true;
+        muted = msg['muted'] == true;
+        held = msg['held'] == true;
+        canHold = msg['canHold'] == true;
+        _callKit.setMuted(muted);
       case TrrnProtocol.audio:
         audioMethod = '${msg['method'] ?? 'none'}';
         audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
@@ -319,6 +334,24 @@ class ClientService extends ChangeNotifier {
     } else {
       _voice.stop();
     }
+  }
+
+  /// Plays a keypad tone on the call (for menus like 111).
+  void sendDtmf(String digit) => _send(TrrnProtocol.dtmf, {'digit': digit});
+
+  void setMute(bool on) {
+    if (muted == on) return;
+    muted = on;
+    _send(TrrnProtocol.mute, {'on': on});
+    _callKit.setMuted(on);
+    notifyListeners();
+  }
+
+  void setHold(bool on) {
+    if (held == on) return;
+    held = on;
+    _send(TrrnProtocol.hold, {'on': on});
+    notifyListeners();
   }
 
   /// Chooses how call audio travels (on the SIM phone).

@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CallKit
 import Contacts
 import Flutter
@@ -24,6 +25,7 @@ import UIKit
       CallKitController.shared.register(with: registrar.messenger())
       SimSettingsBridge.register(with: registrar.messenger())
       ChatController.shared.register(with: registrar.messenger())
+      InCallController.shared.register(with: registrar.messenger())
       VoiceEngine.shared.register(with: registrar.messenger())
     }
   }
@@ -81,6 +83,268 @@ enum ContactsBridge {
         }
       }
     }
+  }
+}
+
+// MARK: - In-call screen
+
+final class InCallModel: ObservableObject {
+  @Published var name = ""
+  @Published var number = ""
+  @Published var sim = ""
+  @Published var status = ""
+  @Published var started: Date?
+  @Published var controls = false
+  @Published var muted = false
+  @Published var held = false
+  @Published var canHold = false
+  @Published var speaker = false
+  @Published var keypad = false
+  @Published var typed = ""
+
+  func update(_ p: [String: Any]) {
+    if let v = p["name"] as? String { name = v }
+    if let v = p["number"] as? String { number = v }
+    if let v = p["sim"] as? String { sim = v }
+    if let v = p["status"] as? String { status = v }
+    if let v = p["started"] as? NSNumber {
+      started = v.doubleValue > 0 ? Date(timeIntervalSince1970: v.doubleValue / 1000) : nil
+    }
+    if let v = p["controls"] as? Bool { controls = v }
+    if let v = p["muted"] as? Bool { muted = v }
+    if let v = p["held"] as? Bool { held = v }
+    if let v = p["canHold"] as? Bool { canHold = v }
+  }
+}
+
+/// The Phone app's in-call screen: name, timer, a grid of round glass
+/// buttons (mute, keypad, speaker, audio route, hold) and the red end button.
+struct InCallView: View {
+  @ObservedObject var model: InCallModel
+  let send: (String, Any?) -> Void
+
+  var body: some View {
+    ZStack {
+      LinearGradient(colors: [Color(white: 0.16), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
+        .ignoresSafeArea()
+      VStack(spacing: 0) {
+        header.padding(.top, 48)
+        Spacer()
+        if model.keypad { keypad } else { grid }
+        Spacer()
+        endButton.padding(.bottom, 40)
+      }
+      .padding(.horizontal, 24)
+    }
+    .preferredColorScheme(.dark)
+    .environment(\.layoutDirection, .rightToLeft)
+  }
+
+  private var header: some View {
+    VStack(spacing: 6) {
+      if model.keypad && !model.typed.isEmpty {
+        Text(model.typed)
+          .font(.system(size: 34, weight: .light))
+          .environment(\.layoutDirection, .leftToRight)
+          .lineLimit(1)
+      } else {
+        Text(model.name.isEmpty ? model.number : model.name)
+          .font(.system(size: 32, weight: .regular))
+          .lineLimit(1)
+          .minimumScaleFactor(0.6)
+      }
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        Text(statusLine(context.date))
+          .font(.body)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+      }
+      Text(model.sim.isEmpty ? "عن طريق Trrn" : "عن طريق Trrn · \(model.sim)")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func statusLine(_ now: Date) -> String {
+    if model.held { return "على الانتظار" }
+    guard let started = model.started else { return model.status }
+    let s = max(0, Int(now.timeIntervalSince(started)))
+    return s >= 3600
+      ? String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
+      : String(format: "%02d:%02d", s / 60, s % 60)
+  }
+
+  private var grid: some View {
+    VStack(spacing: 22) {
+      HStack(spacing: 28) {
+        CallButton(symbol: model.muted ? "mic.slash.fill" : "mic.slash", label: "كتم",
+                   on: model.muted, enabled: model.controls) {
+          model.muted.toggle()
+          send("mute", model.muted)
+        }
+        CallButton(symbol: "circle.grid.3x3.fill", label: "لوحة الأرقام", on: false, enabled: model.controls) {
+          model.keypad = true
+        }
+        CallButton(symbol: "speaker.wave.2.fill", label: "سبيكر", on: model.speaker, enabled: true) {
+          model.speaker.toggle()
+          let session = AVAudioSession.sharedInstance()
+          try? session.overrideOutputAudioPort(model.speaker ? .speaker : .none)
+        }
+      }
+      HStack(spacing: 28) {
+        VStack(spacing: 8) {
+          RoutePicker()
+            .frame(width: 76, height: 76)
+            .modifier(GlassShape(round: true, tint: nil))
+          Text("الصوت").font(.footnote)
+        }
+        if model.canHold {
+          CallButton(symbol: "pause.fill", label: "انتظار", on: model.held, enabled: model.controls) {
+            model.held.toggle()
+            send("hold", model.held)
+          }
+        }
+      }
+      if !model.controls {
+        Text("الكتم ولوحة الأرقام محتاجين Shizuku أو روت على تليفون الخط")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+      }
+    }
+  }
+
+  private var keypad: some View {
+    let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
+    return VStack(spacing: 16) {
+      LazyVGrid(columns: Array(repeating: GridItem(.fixed(78), spacing: 24), count: 3), spacing: 14) {
+        ForEach(keys, id: \.self) { key in
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            model.typed += key
+            send("dtmf", key)
+          } label: {
+            Text(key)
+              .font(.system(size: 34))
+              .foregroundStyle(.white)
+              .frame(width: 78, height: 78)
+              .contentShape(Circle())
+          }
+          .buttonStyle(.plain)
+          .modifier(GlassShape(round: true, tint: nil))
+        }
+      }
+      .environment(\.layoutDirection, .leftToRight)
+      Button("إخفاء") {
+        model.keypad = false
+        model.typed = ""
+      }
+      .font(.body.weight(.semibold))
+      .foregroundStyle(.white)
+    }
+  }
+
+  private var endButton: some View {
+    Button { send("end", nil) } label: {
+      Image(systemName: "phone.down.fill")
+        .font(.system(size: 30, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(width: 78, height: 78)
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .modifier(GlassShape(round: true, tint: .red))
+  }
+}
+
+struct CallButton: View {
+  let symbol: String
+  let label: String
+  let on: Bool
+  let enabled: Bool
+  let action: () -> Void
+
+  var body: some View {
+    VStack(spacing: 8) {
+      Button(action: action) {
+        Image(systemName: symbol)
+          .font(.system(size: 28, weight: .medium))
+          .foregroundStyle(on ? Color.black : Color.white)
+          .frame(width: 76, height: 76)
+          .background(Circle().fill(on ? Color.white : Color.clear))
+          .contentShape(Circle())
+      }
+      .buttonStyle(.plain)
+      .modifier(GlassShape(round: true, tint: nil))
+      .disabled(!enabled)
+      .opacity(enabled ? 1 : 0.4)
+      Text(label).font(.footnote).foregroundStyle(enabled ? .primary : .secondary)
+    }
+  }
+}
+
+/// The system audio route picker (iPhone, speaker, AirPods, car).
+struct RoutePicker: UIViewRepresentable {
+  func makeUIView(context: Context) -> AVRoutePickerView {
+    let view = AVRoutePickerView()
+    view.tintColor = .white
+    view.activeTintColor = .systemBlue
+    view.prioritizesVideoDevices = false
+    return view
+  }
+
+  func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// Shows [InCallView] full screen while the SIM phone's call is active.
+/// "trrn/incall": Dart -> native `show` / `update` (payload), `hide`;
+/// native -> Dart `mute` bool, `hold` bool, `dtmf` digit, `end`.
+final class InCallController {
+  static let shared = InCallController()
+
+  private var channel: FlutterMethodChannel?
+  private var model: InCallModel?
+  private weak var host: UIViewController?
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/incall", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "show": self.show(args)
+      case "update": self.model?.update(args)
+      case "hide": self.hide()
+      default: return result(FlutterMethodNotImplemented)
+      }
+      result(nil)
+    }
+  }
+
+  private func show(_ args: [String: Any]) {
+    if let model {
+      model.update(args)
+      return
+    }
+    let model = InCallModel()
+    model.update(args)
+    self.model = model
+    let view = InCallView(model: model) { [weak self] method, value in
+      self?.channel?.invokeMethod(method, arguments: value)
+    }
+    let controller = UIHostingController(rootView: view)
+    controller.modalPresentationStyle = .fullScreen
+    controller.modalTransitionStyle = .crossDissolve
+    guard let root = SimSettingsBridge.topController() else { return }
+    root.present(controller, animated: true)
+    host = controller
+  }
+
+  private func hide() {
+    host?.dismiss(animated: true)
+    host = nil
+    model = nil
   }
 }
 
@@ -210,7 +474,6 @@ final class VoiceEngine {
       player.play()
       self.engine = engine
       self.player = player
-      beep(player)
       print("[TrrnVoice] engine running=\(engine.isRunning), mic=\(inputFormat != nil), output \(engine.outputNode.outputFormat(forBus: 0)), route \(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue))")
       if !engine.isRunning {
         stopEngine()
@@ -223,19 +486,6 @@ final class VoiceEngine {
       configObserver = nil
       retryLater()
     }
-  }
-
-  /// A short soft tone when call audio starts, so the user can tell the
-  /// iPhone side plays even before the other person speaks.
-  private func beep(_ player: AVAudioPlayerNode) {
-    let count = AVAudioFrameCount(VoiceEngine.sampleRate * 0.25)
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: count) else { return }
-    buffer.frameLength = count
-    let out = buffer.floatChannelData![0]
-    for i in 0..<Int(count) {
-      out[i] = 0.2 * sin(Float(i) * 2 * .pi * 660 / Float(VoiceEngine.sampleRate))
-    }
-    player.scheduleBuffer(buffer, completionHandler: nil)
   }
 
   private func restart() {
@@ -380,6 +630,9 @@ final class CallKitController: NSObject, CXProviderDelegate {
       case "ended":
         self.hostEnded()
         result(nil)
+      case "setMuted":
+        self.setMuted(args["on"] as? Bool ?? false)
+        result(nil)
       default: result(FlutterMethodNotImplemented)
       }
     }
@@ -390,10 +643,10 @@ final class CallKitController: NSObject, CXProviderDelegate {
     update.remoteHandle = CXHandle(type: .phoneNumber, value: number)
     update.localizedCallerName = name.isEmpty || name == number ? nil : name
     update.hasVideo = false
-    update.supportsHolding = false
+    update.supportsHolding = true
     update.supportsGrouping = false
     update.supportsUngrouping = false
-    update.supportsDTMF = false
+    update.supportsDTMF = true
     return update
   }
 
@@ -401,6 +654,7 @@ final class CallKitController: NSObject, CXProviderDelegate {
     if current != nil { return result(nil) }
     let uuid = UUID()
     current = uuid
+    muted = false
     outgoing = false
     connected = false
     provider.reportNewIncomingCall(with: uuid, update: update(number: number, name: name)) { [weak self] error in
@@ -417,6 +671,7 @@ final class CallKitController: NSObject, CXProviderDelegate {
     if current != nil { return result(nil) }
     let uuid = UUID()
     current = uuid
+    muted = false
     outgoing = true
     connected = false
     let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .phoneNumber, value: number))
@@ -481,13 +736,35 @@ final class CallKitController: NSObject, CXProviderDelegate {
     action.fulfill()
   }
 
+  /// Mute as last told by Dart or the system screen, to avoid echoing it back.
+  private var muted = false
+
+  /// Mirrors Trrn's mute in the system call screen.
+  private func setMuted(_ on: Bool) {
+    guard let uuid = current, on != muted else { return }
+    muted = on
+    controller.request(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: on))) { _ in }
+  }
+
+  // Mute, hold and keypad from the system call screen act on the SIM phone's call.
   func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-    // The microphone in use is the SIM phone's, so there is nothing to mute here yet.
+    if action.isMuted != muted {
+      muted = action.isMuted
+      channel?.invokeMethod("mute", arguments: action.isMuted)
+    }
     action.fulfill()
   }
 
   func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
-    action.fail()
+    channel?.invokeMethod("hold", arguments: action.isOnHold)
+    action.fulfill()
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXPlayDTMFCallAction) {
+    for digit in action.digits {
+      channel?.invokeMethod("dtmf", arguments: String(digit))
+    }
+    action.fulfill()
   }
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {

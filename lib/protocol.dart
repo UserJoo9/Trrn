@@ -19,6 +19,9 @@ class TrrnProtocol {
   static const String simSettings = 'sim_settings'; // {settings}
   static const String threadsGet = 'threads_get';
   static const String audioSettings = 'audio_settings'; // {method}
+  static const String dtmf = 'dtmf'; // {digit}
+  static const String mute = 'mute'; // {on}
+  static const String hold = 'hold'; // {on}
   // {threadId, address, before?}: 100 messages older than before (ms).
   static const String threadGet = 'thread_get';
 
@@ -41,6 +44,8 @@ class TrrnProtocol {
   static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
   // {method: none|shizuku|root|board, shizuku, root, streaming, uplink}
   static const String audio = 'audio';
+  // {available, muted, held, canHold}: in-call controls on the SIM phone
+  static const String controls = 'controls';
 
   // Binary WebSocket frames carry call audio: one type byte, then 16 kHz
   // mono PCM16 (20 ms = 640 bytes).

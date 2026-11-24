@@ -9,4 +9,7 @@ interface ICallAudioHelper {
     void start(int port, String token) = 1;
 
     void stop() = 2;
+
+    // Runs a command as this privileged user and returns its exit code.
+    int run(in String[] command) = 3;
 }

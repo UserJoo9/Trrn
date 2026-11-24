@@ -57,6 +57,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                     stop()
                     result.success(null)
                 }
+                "enableCompanion" -> enableCompanion(call.argument<String>("method") ?: "") { result.success(it) }
                 else -> result.notImplemented()
             }
         }
@@ -150,6 +151,49 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         shizukuConnection = connection
         Shizuku.bindUserService(args, connection)
         return true
+    }
+
+    /**
+     * Registers Trrn as a call companion app with Telecom (a shell command
+     * that needs Shizuku or root), so TrrnInCallService gets the calls.
+     */
+    private fun enableCompanion(method: String, done: (Boolean) -> Unit) {
+        if (TrrnInCallService.bound) return done(true)
+        val command = arrayOf("cmd", "telecom", "add-or-remove-call-companion-app", context.packageName, "1")
+        when (method) {
+            "root" -> {
+                val ok = try {
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", command.joinToString(" "))).waitFor() == 0
+                } catch (e: Exception) {
+                    false
+                }
+                done(ok)
+            }
+            "shizuku" -> {
+                if (shizukuState() != "ready") return done(false)
+                val args = Shizuku.UserServiceArgs(ComponentName(context, CallAudioHelperService::class.java))
+                    .daemon(false)
+                    .processNameSuffix("audio")
+                    .debuggable(false)
+                    .version(1)
+                val connection = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                        val ok = try {
+                            ICallAudioHelper.Stub.asInterface(binder).run(command) == 0
+                        } catch (e: Exception) {
+                            Log.w(TAG, "companion command failed: $e")
+                            false
+                        }
+                        Log.i(TAG, "registered as call companion: $ok")
+                        main.post { done(ok) }
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName?) {}
+                }
+                Shizuku.bindUserService(args, connection)
+            }
+            else -> done(false)
+        }
     }
 
     private fun startRoot(port: Int, token: String): Boolean = try {
