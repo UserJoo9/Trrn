@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../host_service.dart';
+import '../audio_choice.dart';
 import '../sims.dart';
 
 /// The SIM phone's screen: link status and PIN, the SIM settings, and a
@@ -112,16 +113,8 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
                 _DefaultSimCard(host: _host),
               ],
               const SizedBox(height: 24),
-              Card.filled(
-                child: ListTile(
-                  leading: Icon(Icons.info_outline, color: scheme.primary),
-                  title: const Text('صوت المكالمة'),
-                  subtitle: const Text(
-                    'لسه على التليفون ده (السماعة أو السبيكر أو سماعة بلوتوث) '
-                    'لحد ما قطعة الـESP32 توصل.',
-                  ),
-                ),
-              ),
+              const _SectionHeader('طريقة الصوت'),
+              _AudioMethodCard(host: _host),
             ],
           ),
         );
@@ -514,6 +507,57 @@ class _LogPage extends StatelessWidget {
                   );
                 },
               ),
+      ),
+    );
+  }
+}
+
+class _AudioMethodCard extends StatelessWidget {
+  const _AudioMethodCard({required this.host});
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card.outlined(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (final choice in AudioChoice.all)
+            ListTile(
+              leading: Icon(
+                host.audioMethod == choice.value
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                color: host.audioMethod == choice.value ? scheme.primary : null,
+              ),
+              title: Row(
+                children: [
+                  Icon(choice.icon, size: 18),
+                  const SizedBox(width: 8),
+                  Flexible(child: Text(choice.title)),
+                ],
+              ),
+              subtitle: Text(
+                AudioChoice.status(
+                  choice.value,
+                  host.shizukuState,
+                  host.rootAvailable,
+                ),
+              ),
+              enabled: AudioChoice.usable(
+                choice.value,
+                host.shizukuState,
+                host.rootAvailable,
+              ),
+              onTap: () => host.setAudioMethod(choice.value),
+            ),
+          if (host.audioStreaming)
+            ListTile(
+              leading: Icon(Icons.graphic_eq, color: scheme.primary),
+              title: const Text('صوت المكالمة رايح للتليفون التاني دلوقتي'),
+            ),
+        ],
       ),
     );
   }

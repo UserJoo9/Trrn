@@ -24,6 +24,7 @@ import UIKit
       CallKitController.shared.register(with: registrar.messenger())
       SimSettingsBridge.register(with: registrar.messenger())
       ChatController.shared.register(with: registrar.messenger())
+      VoiceEngine.shared.register(with: registrar.messenger())
     }
   }
 }
@@ -79,6 +80,157 @@ enum ContactsBridge {
           }
         }
       }
+    }
+  }
+}
+
+// MARK: - Call audio
+
+/// Plays the other person's voice (16 kHz mono PCM16 frames from the SIM
+/// phone) and sends this iPhone's microphone back, inside the audio session
+/// CallKit activates for the call (voice chat mode, with echo cancellation).
+///
+/// "trrn/voice": Dart -> native `start`, `stop`, `play` (bytes);
+/// native -> Dart `mic` (bytes, 20 ms frames).
+final class VoiceEngine {
+  static let shared = VoiceEngine()
+  static let sampleRate: Double = 16000
+  static let frameBytes = 640
+
+  private var channel: FlutterMethodChannel?
+  private var engine: AVAudioEngine?
+  private var player: AVAudioPlayerNode?
+  private var converter: AVAudioConverter?
+  private let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
+  private let micFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
+  private var pending = Data()
+  private var queued = 0
+  private var wanted = false
+  private var sessionActive = false
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/voice", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      switch call.method {
+      case "start":
+        self.wanted = true
+        self.startIfReady()
+      case "stop":
+        self.wanted = false
+        self.stopEngine()
+      case "play":
+        if let data = call.arguments as? FlutterStandardTypedData { self.play(data.data) }
+      default:
+        return result(FlutterMethodNotImplemented)
+      }
+      result(nil)
+    }
+  }
+
+  /// CallKit wants the category set before it activates the session.
+  static func configureSession() {
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
+    try? session.setPreferredSampleRate(48000)
+    try? session.setPreferredIOBufferDuration(0.02)
+  }
+
+  func sessionActivated() {
+    sessionActive = true
+    startIfReady()
+  }
+
+  func sessionDeactivated() {
+    sessionActive = false
+    stopEngine()
+  }
+
+  private func startIfReady() {
+    guard wanted, engine == nil else { return }
+    if !sessionActive {
+      // No CallKit call (should not happen during a call): activate it ourselves.
+      VoiceEngine.configureSession()
+      do { try AVAudioSession.sharedInstance().setActive(true) } catch { return }
+    }
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    try? input.setVoiceProcessingEnabled(true)
+    let player = AVAudioPlayerNode()
+    engine.attach(player)
+    engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+
+    let inputFormat = input.outputFormat(forBus: 0)
+    converter = AVAudioConverter(from: inputFormat, to: micFormat)
+    input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputFormat.sampleRate / 50), format: inputFormat) { [weak self] buffer, _ in
+      self?.capture(buffer)
+    }
+    do {
+      try engine.start()
+      player.play()
+      self.engine = engine
+      self.player = player
+    } catch {
+      input.removeTap(onBus: 0)
+    }
+  }
+
+  private func stopEngine() {
+    guard let engine else { return }
+    engine.inputNode.removeTap(onBus: 0)
+    player?.stop()
+    engine.stop()
+    self.engine = nil
+    player = nil
+    converter = nil
+    pending.removeAll()
+    queued = 0
+  }
+
+  private func capture(_ buffer: AVAudioPCMBuffer) {
+    guard let converter else { return }
+    let ratio = VoiceEngine.sampleRate / buffer.format.sampleRate
+    let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+    guard let out = AVAudioPCMBuffer(pcmFormat: micFormat, frameCapacity: capacity) else { return }
+    var fed = false
+    var error: NSError?
+    converter.convert(to: out, error: &error) { _, status in
+      if fed {
+        status.pointee = .noDataNow
+        return nil
+      }
+      fed = true
+      status.pointee = .haveData
+      return buffer
+    }
+    guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
+    pending.append(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
+    while pending.count >= VoiceEngine.frameBytes {
+      let frame = pending.prefix(VoiceEngine.frameBytes)
+      pending.removeFirst(VoiceEngine.frameBytes)
+      let data = FlutterStandardTypedData(bytes: Data(frame))
+      DispatchQueue.main.async { [weak self] in
+        self?.channel?.invokeMethod("mic", arguments: data)
+      }
+    }
+  }
+
+  private func play(_ data: Data) {
+    guard let player, engine != nil else { return }
+    // Keep latency low: if the network delivered a burst, drop the excess.
+    if queued > 8 { return }
+    let count = data.count / 2
+    guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(count)) else { return }
+    buffer.frameLength = AVAudioFrameCount(count)
+    let dst = buffer.floatChannelData![0]
+    data.withUnsafeBytes { raw in
+      let src = raw.bindMemory(to: Int16.self)
+      for i in 0..<count { dst[i] = Float(Int16(littleEndian: src[i])) / 32768 }
+    }
+    queued += 1
+    player.scheduleBuffer(buffer) { [weak self] in
+      DispatchQueue.main.async { self?.queued -= 1 }
     }
   }
 }
@@ -220,11 +372,13 @@ final class CallKitController: NSObject, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+    VoiceEngine.configureSession()
     provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
     action.fulfill()
   }
 
   func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+    VoiceEngine.configureSession()
     connected = true
     channel?.invokeMethod("answer", arguments: nil)
     action.fulfill()
@@ -246,10 +400,12 @@ final class CallKitController: NSObject, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-    // Audio stays on the SIM phone until the ESP32 relay exists.
+    VoiceEngine.shared.sessionActivated()
   }
 
-  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    VoiceEngine.shared.sessionDeactivated()
+  }
 }
 
 // MARK: - Liquid Glass views shown inside Flutter

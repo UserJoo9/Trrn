@@ -83,6 +83,8 @@ class TrrnApplication : Application() {
         // Plugins are registered automatically by the FlutterEngine constructor.
         val engine = FlutterEngine(this)
         setUpChannels(engine)
+        CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
+        VoiceEngine(this, engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
     }

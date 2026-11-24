@@ -30,6 +30,10 @@ android {
         versionName = flutter.versionName
     }
 
+    buildFeatures {
+        aidl = true
+    }
+
     lint {
         // Any call to an API newer than minSdk without a version check fails the build.
         error += "NewApi"
@@ -42,6 +46,7 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -54,4 +59,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Shizuku: runs the call-audio helper as the shell user, without root.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

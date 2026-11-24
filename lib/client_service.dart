@@ -12,6 +12,7 @@ import 'protocol.dart';
 import 'messages.dart';
 import 'recents.dart';
 import 'sims.dart';
+import 'voice.dart';
 
 enum LinkState { idle, searching, connecting, connected, wrongPin }
 
@@ -52,6 +53,22 @@ class ClientService extends ChangeNotifier {
 
   /// The SIM the current call is on, or -1.
   int callSubId = -1;
+
+  /// Call audio settings and state on the SIM phone (see HostService).
+  String audioMethod = 'none';
+  String audioShizuku = 'not_installed';
+  bool audioRoot = false;
+  bool audioStreaming = false;
+
+  late final Voice _voice = Voice(
+    onMic: (frame) {
+      if (!audioStreaming || call != CallState.active) return;
+      final out = Uint8List(frame.length + 1)
+        ..[0] = TrrnProtocol.audioUplink
+        ..setRange(1, frame.length + 1, frame);
+      _channel?.sink.add(out);
+    },
+  );
   late final CallKit _callKit = CallKit(
     onAnswer: answer,
     onEnd: () {
@@ -191,6 +208,12 @@ class ClientService extends ChangeNotifier {
   }
 
   void _onFrame(Object? frame) {
+    if (frame is List<int>) {
+      if (frame.isNotEmpty && frame[0] == TrrnProtocol.audioDownlink) {
+        _voice.play(Uint8List.sublistView(Uint8List.fromList(frame), 1));
+      }
+      return;
+    }
     final msg = TrrnProtocol.decode(frame);
     if (msg == null) return;
     switch (msg['t']) {
@@ -205,6 +228,12 @@ class ClientService extends ChangeNotifier {
         _wantConnected = false;
       case TrrnProtocol.status:
         hostBattery = (msg['battery'] as num?)?.toInt() ?? hostBattery;
+      case TrrnProtocol.audio:
+        audioMethod = '${msg['method'] ?? 'none'}';
+        audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
+        audioRoot = msg['root'] == true;
+        audioStreaming = msg['streaming'] == true;
+        _syncVoice();
       case TrrnProtocol.sims:
         sims = [
           for (final s in (msg['list'] as List?) ?? const []) Sim.fromJson(s),
@@ -275,6 +304,24 @@ class ClientService extends ChangeNotifier {
       speakerOn = false;
       if (before != CallState.idle) _callKit.ended();
     }
+    _syncVoice();
+  }
+
+  /// Runs this phone's speaker and microphone while the SIM phone streams
+  /// an active call's audio.
+  void _syncVoice() {
+    if (audioStreaming && call == CallState.active) {
+      _voice.start();
+    } else {
+      _voice.stop();
+    }
+  }
+
+  /// Chooses how call audio travels (on the SIM phone).
+  void setAudioMethod(String method) {
+    audioMethod = method;
+    _send(TrrnProtocol.audioSettings, {'method': method});
+    notifyListeners();
   }
 
   /// The name to show for a number (see [ContactBook.nameFor]).

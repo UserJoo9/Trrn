@@ -18,6 +18,7 @@ class TrrnProtocol {
   static const String recentsGet = 'recents_get';
   static const String simSettings = 'sim_settings'; // {settings}
   static const String threadsGet = 'threads_get';
+  static const String audioSettings = 'audio_settings'; // {method}
   // {threadId, address, before?}: 100 messages older than before (ms).
   static const String threadGet = 'thread_get';
 
@@ -38,6 +39,14 @@ class TrrnProtocol {
   // {threadId, address, before, list: [{id, threadId, address, body, ts, outgoing, status, subId}]}
   static const String thread = 'thread';
   static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
+  // {method: none|shizuku|root|board, shizuku, root, streaming}
+  static const String audio = 'audio';
+
+  // Binary WebSocket frames carry call audio: one type byte, then 16 kHz
+  // mono PCM16 (20 ms = 640 bytes).
+  static const int audioDownlink = 1; // host -> client: the other person
+  static const int audioUplink = 2; // client -> host: this phone's microphone
+  static const int audioSampleRate = 16000;
 
   static String encode(String type, [Map<String, Object?> fields = const {}]) =>
       jsonEncode({'t': type, ...fields});

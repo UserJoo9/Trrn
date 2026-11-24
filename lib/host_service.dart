@@ -23,6 +23,17 @@ class HostService extends ChangeNotifier {
 
   static const _methods = MethodChannel('trrn/telephony');
   static const _events = EventChannel('trrn/events');
+  static const _audio = MethodChannel('trrn/audio');
+  static const _audioFrames = EventChannel('trrn/audio_frames');
+
+  /// How call audio reaches the other phone: none, shizuku, root or board.
+  String audioMethod = 'none';
+
+  /// shizuku: ready, no_permission, not_running, not_installed or too_old.
+  String shizukuState = 'not_installed';
+  bool rootAvailable = false;
+  bool audioStreaming = false;
+  StreamSubscription<Object?>? _audioSub;
 
   String pin = '';
   String deviceName = 'Android';
@@ -77,6 +88,9 @@ class HostService extends ChangeNotifier {
       await _methods.invokeMethod('startService');
 
       _nativeEvents = _events.receiveBroadcastStream().listen(_onNativeEvent);
+      audioMethod = prefs.getString('audio_method') ?? 'none';
+      await refreshAudioStatus();
+      _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
 
       _server = await HttpServer.bind(
         InternetAddress.anyIPv4,
@@ -127,6 +141,9 @@ class HostService extends ChangeNotifier {
     running = false;
     _lastCall = null;
     _callBySub.clear();
+    await _stopAudio();
+    await _audioSub?.cancel();
+    _audioSub = null;
     try {
       await _methods.invokeMethod('stopService');
     } on PlatformException {
@@ -144,6 +161,7 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> refreshPermissions() async {
+    if (running) refreshAudioStatus();
     final missing = await _methods.invokeListMethod<String>(
       'missingPermissions',
     );
@@ -193,6 +211,18 @@ class HostService extends ChangeNotifier {
 
     ws.listen(
       (frame) async {
+        if (frame is List<int>) {
+          // The other phone's microphone, during a call.
+          if (authed &&
+              frame.isNotEmpty &&
+              frame[0] == TrrnProtocol.audioUplink) {
+            _audio.invokeMethod(
+              'play',
+              Uint8List.sublistView(Uint8List.fromList(frame), 1),
+            );
+          }
+          return;
+        }
         final msg = TrrnProtocol.decode(frame);
         if (msg == null) return;
         if (!authed) {
@@ -211,6 +241,8 @@ class HostService extends ChangeNotifier {
               }),
             );
             _log('اتوصل: ${_clientNames[ws]}');
+            _sendAudio(ws);
+            _syncAudio();
             notifyListeners();
             _sendSims(ws);
             await _sendContacts(ws);
@@ -229,6 +261,7 @@ class HostService extends ChangeNotifier {
       onDone: () {
         authTimer.cancel();
         if (_clients.remove(ws)) _log('اتفصل: ${_clientNames[ws]}');
+        _syncAudio();
         _clientNames.remove(ws);
         notifyListeners();
       },
@@ -261,6 +294,9 @@ class HostService extends ChangeNotifier {
           'subId': _simFor(msg['subId'], simSettings.smsSim),
           'ref': '${msg['ref'] ?? ''}',
         };
+      case TrrnProtocol.audioSettings:
+        await setAudioMethod('${msg['method'] ?? 'none'}');
+        return;
       case TrrnProtocol.simSettings:
         await updateSimSettings(SimSettings.fromJson(msg['settings']));
         return;
@@ -365,6 +401,7 @@ class HostService extends ChangeNotifier {
     final out = next ?? {'state': 'idle', 'number': '', 'subId': subId};
     _log('مكالمة: ${out['state']} ${out['number']}');
     _broadcastToClients(TrrnProtocol.encode(TrrnProtocol.call, out));
+    _syncAudio();
   }
 
   /// The SIM to use: the one the client picked, else the default setting
@@ -484,6 +521,105 @@ class HostService extends ChangeNotifier {
     if (_clients.isEmpty) return;
     _broadcastToClients(
       TrrnProtocol.encode(TrrnProtocol.status, {'battery': await _battery()}),
+    );
+  }
+
+  // MARK: call audio
+
+  /// Reads whether Shizuku and root are usable here.
+  Future<void> refreshAudioStatus() async {
+    try {
+      final status = await _audio.invokeMapMethod<String, Object?>('status');
+      shizukuState = '${status?['shizuku'] ?? 'not_installed'}';
+      rootAvailable = status?['root'] == true;
+    } on PlatformException {
+      // Keep the last known state.
+    }
+    notifyListeners();
+    for (final ws in _clients.toList()) {
+      _sendAudio(ws);
+    }
+  }
+
+  /// Asks Shizuku for permission (its own dialog).
+  Future<void> requestShizuku() async {
+    await _audio.invokeMethod('requestShizuku');
+  }
+
+  Future<void> setAudioMethod(String method) async {
+    audioMethod = method;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('audio_method', method);
+    if (method == 'shizuku' && shizukuState == 'no_permission') {
+      await requestShizuku();
+    }
+    await _stopAudio();
+    await refreshAudioStatus();
+    _syncAudio();
+  }
+
+  /// Streams call audio while a call is active and a client is connected.
+  Future<void> _syncAudio() async {
+    final want =
+        _lastCall?['state'] == 'active' &&
+        _clients.isNotEmpty &&
+        (audioMethod == 'shizuku' || audioMethod == 'root');
+    if (want && !audioStreaming) {
+      try {
+        final ok =
+            await _audio.invokeMethod<bool>('start', {
+              'method': audioMethod,
+              'speaker': true,
+            }) ??
+            false;
+        audioStreaming = ok;
+        _log(
+          ok ? 'الصوت: شغال ($audioMethod)' : 'الصوت: ما اشتغلش ($audioMethod)',
+        );
+      } on PlatformException catch (e) {
+        _log('الصوت: ${e.message}');
+      }
+      notifyListeners();
+      for (final ws in _clients.toList()) {
+        _sendAudio(ws);
+      }
+    } else if (!want && audioStreaming) {
+      await _stopAudio();
+    }
+  }
+
+  Future<void> _stopAudio() async {
+    if (!audioStreaming) return;
+    audioStreaming = false;
+    try {
+      await _audio.invokeMethod('stop');
+    } on PlatformException {
+      // Already stopped.
+    }
+    notifyListeners();
+    for (final ws in _clients.toList()) {
+      _sendAudio(ws);
+    }
+  }
+
+  void _onAudioFrame(Object? frame) {
+    if (frame is! Uint8List || _clients.isEmpty) return;
+    final out = Uint8List(frame.length + 1)
+      ..[0] = TrrnProtocol.audioDownlink
+      ..setRange(1, frame.length + 1, frame);
+    for (final ws in _clients) {
+      ws.add(out);
+    }
+  }
+
+  void _sendAudio(WebSocket ws) {
+    ws.add(
+      TrrnProtocol.encode(TrrnProtocol.audio, {
+        'method': audioMethod,
+        'shizuku': shizukuState,
+        'root': rootAvailable,
+        'streaming': audioStreaming,
+      }),
     );
   }
 

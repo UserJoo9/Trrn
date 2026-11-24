@@ -5,6 +5,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../callkit.dart';
 import '../client_service.dart';
+import '../ui/audio_ui.dart';
 import '../ui/glass.dart';
 import '../ui/messages_ui.dart';
 import '../ui/phone_views.dart';
@@ -58,6 +59,12 @@ class _ClientScreenState extends State<ClientScreen> {
 
   Object? _rowsContacts;
   Object? _rowsSims;
+
+  /// Lets the user choose how call audio travels (set on the SIM phone).
+  Future<void> _pickAudioMethod() async {
+    final picked = await pickAudioMethod(context, _client);
+    if (picked != null) _client.setAudioMethod(picked);
+  }
 
   /// Calls a number, asking which SIM first when the settings say so.
   Future<void> _dial(String number) async {
@@ -117,11 +124,13 @@ class _ClientScreenState extends State<ClientScreen> {
               PopupMenuButton<String>(
                 onSelected: (v) {
                   if (v == 'sims') showSimSettings(context, _client);
+                  if (v == 'audio') _pickAudioMethod();
                   if (v == 'forget') _client.forget();
                   if (v == 'role') widget.onChangeRole();
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'sims', child: Text('الخطوط')),
+                  PopupMenuItem(value: 'audio', child: Text('طريقة الصوت')),
                   PopupMenuItem(value: 'forget', child: Text('فك الربط')),
                   PopupMenuItem(
                     value: 'role',
