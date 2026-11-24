@@ -258,7 +258,6 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             helperOut = client.getOutputStream()
             if (quietPhone) {
                 command('M')
-                main.post { TrrnInCallService.instance?.silenceLocally() }
                 showOverlay()
             }
             Log.i(TAG, "helper connected, streaming downlink")
@@ -291,7 +290,6 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             command('Q')
         }
         restoreVoiceVolume()
-        TrrnInCallService.instance?.restoreLocally()
         CallOverlayActivity.close()
         helper = null
         streaming = false

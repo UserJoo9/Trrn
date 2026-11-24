@@ -35,8 +35,6 @@ object CallAudioCapture {
     const val SAMPLE_RATE = 16000
     const val FRAME_BYTES = 640
 
-    /** Earpiece, speaker, wired headset/headphone, Bluetooth SCO outputs. */
-    private val VOICE_DEVICES = intArrayOf(0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40)
     private const val TAG = "TrrnAudio"
 
     @Volatile private var running = false
@@ -174,28 +172,15 @@ object CallAudioCapture {
         ""
     }
 
-    @SuppressLint("PrivateApi")
-    private fun audioSystem(name: String, vararg args: Int): Any? = try {
-        val types = Array(args.size) { Int::class.javaPrimitiveType!! }
-        Class.forName("android.media.AudioSystem").getMethod(name, *types)
-            .invoke(null, *args.toTypedArray())
-    } catch (e: Exception) {
-        Log.w(TAG, "AudioSystem.$name failed: $e")
-        null
-    }
-
     /**
-     * Quiet: the voice-call stream (0) is set to index 0 directly in the audio
-     * policy. Android itself never goes below 1, so its range is widened to
-     * start at 0 first. The audio policy turns the index into the in-call
-     * voice volume (index/max), so 0 silences the earpiece and speaker, while
-     * VOICE_DOWNLINK is captured before that volume.
+     * Quiet: Samsung's call audio ignores the audio-policy volume (index 0
+     * there still played at full level: the HAL kept "voice volume index 8"),
+     * and only follows the voice-call volume set through Android's audio
+     * service, whose lowest step is 1. So the call volume is held at that
+     * lowest step for the call (re-applied if something raises it), and the
+     * user's own volume is put back afterwards. VOICE_DOWNLINK is captured
+     * before that volume, so the other phone still gets full level.
      */
-    private fun silence() {
-        audioSystem("initStreamVolume", 0, 0, rangeMax)
-        for (device in VOICE_DEVICES) audioSystem("setStreamVolumeIndexAS", 0, 0, device)
-    }
-
     @Synchronized
     private fun setQuiet(on: Boolean) {
         if (on == quiet) return
@@ -210,16 +195,15 @@ object CallAudioCapture {
             Log.i(TAG, "quiet on (voice-call index $savedIndex in $rangeMin..$rangeMax)")
             quietThread = Thread({
                 while (quiet) {
-                    // Android applies the user's volume again on route changes.
-                    silence()
-                    try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+                    val now = Regex("volume is (\\d+)").find(shell("cmd media_session volume --stream 0 --get"))
+                        ?.groupValues?.get(1)?.toIntOrNull()
+                    if (now != rangeMin) shell("cmd media_session volume --stream 0 --set $rangeMin")
+                    try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
                 }
             }, "trrn-quiet").apply { start() }
         } else {
             quietThread?.interrupt()
             quietThread = null
-            audioSystem("initStreamVolume", 0, rangeMin, rangeMax)
-            // Setting the index again makes Android apply the user's volume.
             if (savedIndex > 0) shell("cmd media_session volume --stream 0 --set $savedIndex")
             Log.i(TAG, "quiet off (voice-call index $savedIndex)")
         }

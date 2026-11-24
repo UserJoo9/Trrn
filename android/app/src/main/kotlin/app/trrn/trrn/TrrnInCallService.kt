@@ -28,6 +28,9 @@ class TrrnInCallService : InCallService() {
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) = notifyState()
+
+        // Capabilities such as hold usually arrive after the call connects.
+        override fun onDetailsChanged(call: Call, details: Call.Details) = notifyState()
     }
 
     override fun onCreate() {
@@ -65,7 +68,13 @@ class TrrnInCallService : InCallService() {
     val canHold: Boolean
         get() = current?.details?.can(Call.Details.CAPABILITY_HOLD) == true
 
+    private var lastState: Triple<Boolean, Boolean, Boolean>? = null
+
     private fun notifyState() {
+        val state = Triple(muted, held, canHold)
+        if (state == lastState) return
+        lastState = state
+        Log.i(TAG, "muted=$muted held=$held canHold=$canHold")
         onStateChanged?.invoke(muted, held)
     }
 
@@ -86,27 +95,6 @@ class TrrnInCallService : InCallService() {
         val call = current ?: return false
         if (on) call.hold() else call.unhold()
         return true
-    }
-
-    private var routeBefore = -1
-
-    /**
-     * Takes the call's sound off this phone's earpiece and speaker by moving
-     * it to the "streaming" route (Android 14+), the route Telecom uses when a
-     * call's audio is carried to another device. Logs what Telecom did.
-     */
-    fun silenceLocally() {
-        if (android.os.Build.VERSION.SDK_INT < 34) return
-        routeBefore = callAudioState?.route ?: -1
-        setAudioRoute(CallAudioState.ROUTE_STREAMING)
-        android.os.Handler(mainLooper).postDelayed({
-            Log.i(TAG, "route after streaming request: ${callAudioState?.route} (was $routeBefore)")
-        }, 1000)
-    }
-
-    fun restoreLocally() {
-        if (routeBefore > 0 && routeBefore != CallAudioState.ROUTE_STREAMING) setAudioRoute(routeBefore)
-        routeBefore = -1
     }
 
     fun answer(): Boolean {
