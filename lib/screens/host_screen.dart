@@ -1,10 +1,12 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../host_service.dart';
 import '../sims.dart';
 
-/// The SIM phone's screen: PIN, address, connected phones and a live log.
+/// The SIM phone's screen: link status and PIN, the SIM settings, and a
+/// separate log page.
 class HostScreen extends StatefulWidget {
   const HostScreen({super.key, required this.onChangeRole});
 
@@ -43,11 +45,20 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: _host,
       builder: (context, _) {
-        final text = Theme.of(context).textTheme;
+        final scheme = Theme.of(context).colorScheme;
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Trrn · تليفون الخط'),
+            title: const Text('تليفون الخط'),
             actions: [
+              IconButton(
+                tooltip: 'السجل',
+                icon: const Icon(Icons.receipt_long_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => _LogPage(host: _host),
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: 'تغيير دور التليفون',
                 icon: const Icon(Icons.swap_horiz),
@@ -59,82 +70,58 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
             ],
           ),
           body: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
               if (_host.error != null)
-                Card(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  child: ListTile(
-                    title: Text(_host.error!),
-                    trailing: TextButton(
-                      onPressed: _host.start,
-                      child: const Text('حاول تاني'),
-                    ),
-                  ),
+                _Notice(
+                  icon: Icons.error_outline,
+                  color: scheme.errorContainer,
+                  onColor: scheme.onErrorContainer,
+                  title: _host.error!,
+                  action: 'حاول تاني',
+                  onAction: _host.start,
                 ),
               if (_host.missingPermissions.isNotEmpty)
-                Card(
+                _Notice(
+                  icon: Icons.lock_outline,
+                  color: scheme.tertiaryContainer,
+                  onColor: scheme.onTertiaryContainer,
+                  title: 'في صلاحيات ناقصة',
+                  subtitle: _host.missingPermissions.join('، '),
+                  action: 'اسمح',
+                  onAction: _host.requestPermissions,
+                ),
+              _StatusCard(host: _host),
+              const SizedBox(height: 24),
+              const _SectionHeader('الخطوط'),
+              if (_host.sims.isEmpty)
+                const Card.outlined(
                   child: ListTile(
-                    leading: const Icon(Icons.warning_amber),
-                    title: const Text('في صلاحيات ناقصة'),
-                    subtitle: Text(_host.missingPermissions.join('، ')),
-                    trailing: TextButton(
-                      onPressed: _host.requestPermissions,
-                      child: const Text('اسمح'),
-                    ),
+                    leading: Icon(Icons.sim_card_alert_outlined),
+                    title: Text('مفيش شريحة شغالة'),
+                    subtitle: Text('أو صلاحية التليفون لسه ناقصة'),
                   ),
                 ),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      Text('كود الربط', style: text.titleMedium),
-                      const SizedBox(height: 8),
-                      SelectableText(
-                        _host.pin,
-                        style: text.displayMedium?.copyWith(letterSpacing: 8),
-                        textDirection: TextDirection.ltr,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'العنوان: ${_host.addresses.isEmpty ? '...' : _host.addresses.join('  ·  ')}',
-                        textDirection: TextDirection.ltr,
-                      ),
-                      TextButton(
-                        onPressed: _host.resetPin,
-                        child: const Text('كود جديد'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Card(
+              for (final sim in _host.sims) ...[
+                _SimCard(host: _host, sim: sim),
+                const SizedBox(height: 12),
+              ],
+              if (_host.sims.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const _SectionHeader('الخط الافتراضي'),
+                _DefaultSimCard(host: _host),
+              ],
+              const SizedBox(height: 24),
+              Card.filled(
                 child: ListTile(
-                  leading: Icon(
-                    _host.clientCount > 0 ? Icons.link : Icons.link_off,
+                  leading: Icon(Icons.info_outline, color: scheme.primary),
+                  title: const Text('صوت المكالمة'),
+                  subtitle: const Text(
+                    'لسه على التليفون ده (السماعة أو السبيكر أو سماعة بلوتوث) '
+                    'لحد ما قطعة الـESP32 توصل.',
                   ),
-                  title: Text(
-                    _host.clientCount > 0
-                        ? 'متوصل بـ ${_host.clientNames.join('، ')}'
-                        : 'مفيش تليفون متوصل',
-                  ),
-                  subtitle: Text(_host.running ? 'شغال' : 'واقف'),
                 ),
               ),
-              _SimsCard(host: _host),
-              const SizedBox(height: 8),
-              const Text(
-                'صوت المكالمة لسه على التليفون ده (السماعة أو السبيكر أو سماعة بلوتوث) '
-                'لحد ما قطعة الـESP32 توصل.',
-              ),
-              const SizedBox(height: 16),
-              Text('السجل', style: text.titleMedium),
-              for (final line in _host.log)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(line),
-                ),
             ],
           ),
         );
@@ -143,89 +130,390 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
   }
 }
 
-/// Per-SIM settings: relay calls / SMS, and which SIM new calls and messages use.
-class _SimsCard extends StatelessWidget {
-  const _SimsCard({required this.host});
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 4, 8),
+      child: Text(
+        text,
+        style: theme.textTheme.titleSmall?.copyWith(
+          color: theme.colorScheme.primary,
+        ),
+      ),
+    );
+  }
+}
+
+class _Notice extends StatelessWidget {
+  const _Notice({
+    required this.icon,
+    required this.color,
+    required this.onColor,
+    required this.title,
+    required this.action,
+    required this.onAction,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final Color color;
+  final Color onColor;
+  final String title;
+  final String? subtitle;
+  final String action;
+  final VoidCallback onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Card.filled(
+        color: color,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(icon, color: onColor),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(color: onColor),
+                    ),
+                    if (subtitle != null)
+                      Text(subtitle!, style: TextStyle(color: onColor)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(onPressed: onAction, child: Text(action)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Connected phone, the pairing PIN (large, with copy and refresh), the
+/// address and whether the service is running.
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({required this.host});
   final HostService host;
 
   @override
   Widget build(BuildContext context) {
-    final settings = host.simSettings;
-    final sims = host.sims;
-    void save(void Function(SimSettings s) change) {
-      final next = SimSettings.fromJson(settings.toJson());
-      change(next);
-      host.updateSimSettings(next);
-    }
-
-    final choices = [
-      const DropdownMenuItem(value: SimChoice.system, child: Text('الافتراضي')),
-      if (sims.length > 1)
-        const DropdownMenuItem(
-          value: SimChoice.ask,
-          child: Text('اسأل كل مرة'),
-        ),
-      for (final sim in sims)
-        DropdownMenuItem(value: sim.subId, child: Text(sim.label)),
-    ];
-    int valid(int v) => choices.any((c) => c.value == v) ? v : SimChoice.system;
-
-    return Card(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final connected = host.clientCount > 0;
+    return Card.filled(
+      color: scheme.primaryContainer,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ListTile(
-              title: Text(
-                'الخطوط',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              subtitle: sims.isEmpty
-                  ? const Text('مفيش شريحة شغالة، أو صلاحية التليفون ناقصة')
-                  : null,
+            Row(
+              children: [
+                Icon(
+                  connected ? Icons.link : Icons.link_off,
+                  color: scheme.onPrimaryContainer,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    connected
+                        ? 'متوصل بـ ${host.clientNames.join('، ')}'
+                        : 'مستني التليفون التاني',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                Chip(
+                  avatar: Icon(
+                    Icons.circle,
+                    size: 10,
+                    color: host.running ? Colors.green : scheme.error,
+                  ),
+                  label: Text(host.running ? 'شغال' : 'واقف'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
             ),
-            for (final sim in sims) ...[
-              ListTile(
-                leading: CircleAvatar(child: Text(sim.badge)),
-                title: Text(sim.label),
-                subtitle: sim.number.isEmpty
-                    ? null
-                    : Text(sim.number, textDirection: TextDirection.ltr),
+            const SizedBox(height: 20),
+            Text(
+              'كود الربط',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: scheme.onPrimaryContainer,
               ),
-              SwitchListTile(
-                title: const Text('ابعت المكالمات'),
-                value: settings.callsOn(sim.subId),
-                onChanged: (v) => save((s) => s.relayCalls[sim.subId] = v),
-              ),
-              SwitchListTile(
-                title: const Text('ابعت الرسايل'),
-                value: settings.smsOn(sim.subId),
-                onChanged: (v) => save((s) => s.relaySms[sim.subId] = v),
-              ),
-            ],
-            if (sims.isNotEmpty) ...[
-              ListTile(
-                title: const Text('المكالمات الجديدة من'),
-                subtitle: DropdownButton<int>(
-                  isExpanded: true,
-                  value: valid(settings.callSim),
-                  items: choices,
-                  onChanged: (v) => save((s) => s.callSim = v ?? 0),
+            ),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                host.pin.isEmpty ? '······' : host.pin,
+                textDirection: TextDirection.ltr,
+                style: theme.textTheme.displayMedium?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                  letterSpacing: 10,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-              ListTile(
-                title: const Text('الرسايل الجديدة من'),
-                subtitle: DropdownButton<int>(
-                  isExpanded: true,
-                  value: valid(settings.smsSim),
-                  items: choices,
-                  onChanged: (v) => save((s) => s.smsSim = v ?? 0),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextButton.icon(
+                  onPressed: host.pin.isEmpty
+                      ? null
+                      : () {
+                          Clipboard.setData(ClipboardData(text: host.pin));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('اتنسخ الكود')),
+                          );
+                        },
+                  icon: const Icon(Icons.copy),
+                  label: const Text('نسخ'),
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  onPressed: host.resetPin,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('كود جديد'),
+                ),
+              ],
+            ),
+            const Divider(height: 24),
+            Row(
+              children: [
+                Icon(
+                  Icons.wifi,
+                  size: 18,
+                  color: scheme.onPrimaryContainer.withValues(alpha: 0.7),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    host.addresses.isEmpty
+                        ? 'بيدوّر على عنوان الشبكة...'
+                        : host.addresses.join('  ·  '),
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onPrimaryContainer.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SimCard extends StatelessWidget {
+  const _SimCard({required this.host, required this.sim});
+  final HostService host;
+  final Sim sim;
+
+  void _save(void Function(SimSettings s) change) {
+    final next = SimSettings.fromJson(host.simSettings.toJson());
+    change(next);
+    host.updateSimSettings(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = host.simSettings;
+    final scheme = Theme.of(context).colorScheme;
+    final carrier = sim.name.isNotEmpty ? sim.name : sim.carrier;
+    return Card.outlined(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          ListTile(
+            leading: CircleAvatar(
+              backgroundColor: scheme.secondaryContainer,
+              foregroundColor: scheme.onSecondaryContainer,
+              child: Text(sim.badge),
+            ),
+            title: Text(carrier.isEmpty ? 'الخط ${sim.badge}' : carrier),
+            subtitle: Text(
+              sim.number.isEmpty ? 'الخط ${sim.badge}' : sim.number,
+              textDirection: sim.number.isEmpty ? null : TextDirection.ltr,
+              textAlign: TextAlign.start,
+            ),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            secondary: const Icon(Icons.call_outlined),
+            title: const Text('ابعت المكالمات'),
+            subtitle: const Text(
+              'المكالمات اللي بتيجي على الخط ده توصل للآيفون',
+            ),
+            value: settings.callsOn(sim.subId),
+            onChanged: (v) => _save((s) => s.relayCalls[sim.subId] = v),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.sms_outlined),
+            title: const Text('ابعت الرسايل'),
+            subtitle: const Text('رسايل الخط ده توصل للآيفون'),
+            value: settings.smsOn(sim.subId),
+            onChanged: (v) => _save((s) => s.relaySms[sim.subId] = v),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Which SIM new calls and messages from the other phone use. Each row
+/// opens a bottom sheet with the choices.
+class _DefaultSimCard extends StatelessWidget {
+  const _DefaultSimCard({required this.host});
+  final HostService host;
+
+  String _label(int value) {
+    if (value == SimChoice.ask) return 'اسأل كل مرة';
+    for (final sim in host.sims) {
+      if (sim.subId == value) return sim.label;
+    }
+    return 'الافتراضي بتاع التليفون';
+  }
+
+  Future<void> _choose(
+    BuildContext context,
+    String title,
+    int current,
+    void Function(SimSettings s, int v) apply,
+  ) async {
+    final choices = <(int, String)>[
+      (SimChoice.system, 'الافتراضي بتاع التليفون'),
+      if (host.sims.length > 1) (SimChoice.ask, 'اسأل كل مرة'),
+      for (final sim in host.sims) (sim.subId, sim.label),
+    ];
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            for (final (value, label) in choices)
+              ListTile(
+                leading: Icon(
+                  value == current
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  color: value == current
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.pop(context, value),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    final next = SimSettings.fromJson(host.simSettings.toJson());
+    apply(next, picked);
+    await host.updateSimSettings(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = host.simSettings;
+    return Card.outlined(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.phone_forwarded_outlined),
+            title: const Text('المكالمات الجديدة من'),
+            subtitle: Text(_label(settings.callSim)),
+            trailing: const Icon(Icons.expand_more),
+            onTap: () => _choose(
+              context,
+              'المكالمات الجديدة من',
+              settings.callSim,
+              (s, v) => s.callSim = v,
+            ),
+          ),
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          ListTile(
+            leading: const Icon(Icons.forward_to_inbox_outlined),
+            title: const Text('الرسايل الجديدة من'),
+            subtitle: Text(_label(settings.smsSim)),
+            trailing: const Icon(Icons.expand_more),
+            onTap: () => _choose(
+              context,
+              'الرسايل الجديدة من',
+              settings.smsSim,
+              (s, v) => s.smsSim = v,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LogPage extends StatelessWidget {
+  const _LogPage({required this.host});
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: host,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(title: const Text('السجل')),
+        body: host.log.isEmpty
+            ? const Center(child: Text('مفيش حاجة لسه'))
+            : ListView.separated(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                itemCount: host.log.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (context, i) {
+                  final line = host.log[i];
+                  final time = line.length > 5 ? line.substring(0, 5) : '';
+                  final rest = line.length > 7 ? line.substring(7) : line;
+                  return ListTile(
+                    dense: true,
+                    leading: Text(
+                      time,
+                      textDirection: TextDirection.ltr,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    title: Text(rest),
+                  );
+                },
+              ),
       ),
     );
   }

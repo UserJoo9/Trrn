@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dynamic_color/dynamic_color.dart' show DynamicColorPlugin;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,23 +17,32 @@ Future<void> main() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getString('role') == 'host') HostService.instance.start();
   }
-  runApp(const TrrnApp());
+  // Material You: follow the wallpaper colors on Android 12+.
+  Color? seed;
+  if (Platform.isAndroid) {
+    try {
+      seed = await DynamicColorPlugin.getAccentColor();
+    } catch (_) {
+      seed = null;
+    }
+  }
+  runApp(TrrnApp(seed: seed ?? const Color(0xFF1B7F5C)));
 }
 
 class TrrnApp extends StatelessWidget {
-  const TrrnApp({super.key});
+  const TrrnApp({super.key, required this.seed});
+
+  final Color seed;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Trrn',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1B7F5C)),
-      ),
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: seed)),
       darkTheme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1B7F5C),
+          seedColor: seed,
           brightness: Brightness.dark,
         ),
       ),
