@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../board_updater.dart';
 import '../host_service.dart';
 
 /// "إعداد البوردة": finds the ESP32 board, sets its Wi-Fi, restarts it and
@@ -34,6 +35,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
       }
     });
     host.board.command('STATUS');
+    BoardUpdater.instance.loadVersion();
   }
 
   @override
@@ -60,7 +62,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: host.board,
+      listenable: Listenable.merge([host.board, BoardUpdater.instance]),
       builder: (context, _) {
         final board = host.board;
         final theme = Theme.of(context);
@@ -197,6 +199,9 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 24),
+              _Header('٤. تحديث البوردة'),
+              _UpdateCard(host: host),
               if (_result != null) ...[
                 const SizedBox(height: 16),
                 _ResultCard(kind: _result!, reply: board.lastReply),
@@ -205,6 +210,87 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _UpdateCard extends StatelessWidget {
+  const _UpdateCard({required this.host});
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final board = host.board;
+    final up = BoardUpdater.instance;
+    final scheme = Theme.of(context).colorScheme;
+    final current = board.firmware;
+    final latest = up.bundledVersion;
+    final upToDate = current.isNotEmpty && current == latest;
+    final inCall = board.audioRate != 0;
+    return Card.outlined(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.system_update_alt),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'على البوردة: ${current.isEmpty ? '—' : current}'
+                    '   ·   مع التطبيق: ${latest.isEmpty ? '—' : latest}',
+                  ),
+                ),
+              ],
+            ),
+            if (up.state == 'sending' || up.state == 'restarting') ...[
+              const SizedBox(height: 16),
+              LinearProgressIndicator(
+                value: up.state == 'sending' ? up.progress : null,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                up.state == 'sending'
+                    ? '${up.message} ${(up.progress * 100).round()}٪'
+                    : up.message,
+              ),
+            ] else if (up.state == 'done' || up.state == 'failed') ...[
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    up.state == 'done'
+                        ? Icons.check_circle
+                        : Icons.error_outline,
+                    color: up.state == 'done' ? scheme.primary : scheme.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(up.message)),
+                ],
+              ),
+            ] else if (inCall) ...[
+              const SizedBox(height: 8),
+              const Text('فيه مكالمة شغالة على البوردة، التحديث بعد ما تخلص.'),
+            ],
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed:
+                  board.found &&
+                      !upToDate &&
+                      !up.busy &&
+                      !inCall &&
+                      latest.isNotEmpty
+                  ? () => up.update(board)
+                  : null,
+              icon: const Icon(Icons.download),
+              label: Text(upToDate ? 'البوردة على آخر نسخة' : 'حدّث البوردة'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
