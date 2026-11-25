@@ -17,6 +17,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 
 #include "bridge.h"
@@ -55,9 +56,14 @@ static void emit_call_event(void)
 void hfp_describe_state(char *out, size_t size)
 {
     snprintf(out, size,
-             "{\"t\":\"status\",\"bt\":\"%s\",\"audio_rate\":%d,\"call_active\":%d,\"call_setup\":%d}",
+             "\"bt\":\"%s\",\"audio_rate\":%d,\"call_active\":%d,\"call_setup\":%d",
              s_slc_connected ? "connected" : (s_peer_known ? "known" : "unpaired"),
              s_audio_rate, s_call_active, s_call_setup);
+}
+
+bool hfp_connected(void)
+{
+    return s_slc_connected;
 }
 
 /* ---- audio over HCI ---------------------------------------------------- */
@@ -259,6 +265,19 @@ static void reconnect_last_phone(void)
     }
 }
 
+/* Phones do not always reconnect to a hands-free device by themselves after
+ * it restarts, so keep asking the last paired phone while disconnected. */
+static void reconnect_task(void *arg)
+{
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(15000));
+        if (!s_slc_connected && esp_bt_gap_get_bond_device_num() > 0) {
+            ESP_LOGI(TRRN_TAG, "reconnecting to the paired phone");
+            reconnect_last_phone();
+        }
+    }
+}
+
 void hfp_start(void)
 {
     ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_BLE));
@@ -289,4 +308,5 @@ void hfp_start(void)
 
     ESP_LOGI(TRRN_TAG, "Bluetooth ready as \"%s\"", CONFIG_TRRN_BT_NAME);
     reconnect_last_phone();
+    xTaskCreatePinnedToCore(reconnect_task, "trrn_reconnect", 3072, NULL, 2, NULL, 0);
 }

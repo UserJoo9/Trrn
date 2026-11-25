@@ -20,5 +20,6 @@ void app_main(void)
 
     net_start();
     hfp_start();
-    ESP_LOGI(TRRN_TAG, "Trrn bridge running");
+    serial_start();
+    ESP_LOGI(TRRN_TAG, "Trrn bridge %s running", TRRN_FW_VERSION);
 }

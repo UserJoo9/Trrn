@@ -6,6 +6,9 @@
 
 #define TRRN_TAG "trrn"
 
+/* Reported in status events, so the app can tell which firmware it talks to. */
+#define TRRN_FW_VERSION "1.1.0"
+
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
 #define TRRN_AUDIO_PORT 47801
@@ -24,10 +27,23 @@ void hfp_answer(void);
 void hfp_hang_up(void);
 void hfp_dial(const char *number);
 void hfp_audio_from_peer(const uint8_t *pcm, size_t len);
+/* Writes the Bluetooth part of the status as JSON members (no braces). */
 void hfp_describe_state(char *out, size_t size);
+bool hfp_connected(void);
 
 /* bridge_net.c */
 void net_start(void);
 void net_send_audio(const uint8_t *pcm, size_t len);
 void net_send_event(const char *json);
 bool net_has_peer(void);
+
+/* bridge_cmd.c: one place for commands from UDP and from the USB serial port:
+ * ANSWER, HANGUP, DIAL:<n>, STATUS, WIFI:<ssid>\t<password>, WIFI:CLEAR, REBOOT.
+ * Returns the reply (a JSON status or "OK"/"ERR ...") in reply. */
+void bridge_command(const char *cmd, char *reply, size_t size);
+void serial_start(void);
+
+/* bridge_net.c */
+void net_status_json(char *out, size_t size);
+bool net_set_wifi(const char *ssid, const char *password);
+void net_clear_wifi(void);

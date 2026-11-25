@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 
 #include "bridge.h"
@@ -61,7 +62,7 @@ void net_send_audio(const uint8_t *pcm, size_t len)
 
 void net_send_event(const char *json)
 {
-    uint8_t buf[256];
+    uint8_t buf[340];
     size_t len = strlen(json);
     if (len > sizeof(buf) - 1) {
         len = sizeof(buf) - 1;
@@ -71,20 +72,74 @@ void net_send_event(const char *json)
     send_raw(buf, len + 1);
 }
 
-static void handle_command(const char *cmd)
+/* ---- Wi-Fi settings ---------------------------------------------------------
+ * The network to join is stored in NVS (namespace "trrn", keys "ssid" and
+ * "pass"). Without one, or when the stored one cannot be joined for 30 s,
+ * the bridge falls back to the default from menuconfig (Trrn / trrn12345),
+ * so it can always be reached again to fix the settings. */
+
+static char s_ssid[33];
+static char s_ip[16] = "";
+static volatile bool s_using_fallback;
+static volatile TickType_t s_connecting_since;
+
+static bool load_wifi(char *ssid, size_t ssid_size, char *pass, size_t pass_size)
 {
-    ESP_LOGI(TRRN_TAG, "command: %s", cmd);
-    if (strcmp(cmd, "ANSWER") == 0) {
-        hfp_answer();
-    } else if (strcmp(cmd, "HANGUP") == 0) {
-        hfp_hang_up();
-    } else if (strncmp(cmd, "DIAL:", 5) == 0) {
-        hfp_dial(cmd + 5);
-    } else if (strcmp(cmd, "STATUS") == 0) {
-        char json[160];
-        hfp_describe_state(json, sizeof(json));
-        net_send_event(json);
+    nvs_handle_t h;
+    if (nvs_open("trrn", NVS_READONLY, &h) != ESP_OK) {
+        return false;
     }
+    size_t a = ssid_size, b = pass_size;
+    bool ok = nvs_get_str(h, "ssid", ssid, &a) == ESP_OK && nvs_get_str(h, "pass", pass, &b) == ESP_OK && ssid[0];
+    nvs_close(h);
+    return ok;
+}
+
+bool net_set_wifi(const char *ssid, const char *password)
+{
+    if (!ssid || !ssid[0] || strlen(ssid) > 32 || !password || strlen(password) > 63) {
+        return false;
+    }
+    nvs_handle_t h;
+    if (nvs_open("trrn", NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pass", password) == ESP_OK &&
+              nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    ESP_LOGI(TRRN_TAG, "saved Wi-Fi \"%s\"", ssid);
+    return ok;
+}
+
+void net_clear_wifi(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("trrn", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, "ssid");
+        nvs_erase_key(h, "pass");
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TRRN_TAG, "cleared the saved Wi-Fi");
+}
+
+static void apply_wifi(const char *ssid, const char *pass)
+{
+    wifi_config_t wc = {0};
+    strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
+    strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
+    strlcpy(s_ssid, ssid, sizeof(s_ssid));
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    s_connecting_since = xTaskGetTickCount();
+    ESP_LOGI(TRRN_TAG, "joining Wi-Fi \"%s\"", ssid);
+}
+
+void net_status_json(char *out, size_t size)
+{
+    char bt[128];
+    hfp_describe_state(bt, sizeof(bt));
+    snprintf(out, size, "{\"t\":\"status\",\"fw\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"fallback\":%d,%s}",
+             TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, bt);
 }
 
 static void udp_task(void *arg)
@@ -109,23 +164,38 @@ static void udp_task(void *arg)
         switch (buf[0]) {
         case TRRN_PKT_HELLO: {
             /* The latest app to say hello gets the audio. */
+            bool first = !s_has_peer;
             s_peer_addr = from;
             s_has_peer = true;
             s_last_heard = xTaskGetTickCount();
-            char json[160];
-            hfp_describe_state(json, sizeof(json));
-            net_send_event(json);
+            if (first) {
+                char json[240];
+                net_status_json(json, sizeof(json));
+                net_send_event(json);
+            }
             break;
         }
         case TRRN_PKT_AUDIO:
             s_last_heard = xTaskGetTickCount();
             hfp_audio_from_peer(buf + 1, n - 1);
             break;
-        case TRRN_PKT_COMMAND:
+        case TRRN_PKT_COMMAND: {
             s_last_heard = xTaskGetTickCount();
             buf[n] = '\0';
-            handle_command((const char *)buf + 1);
+            /* Commands may come before any hello (e.g. Wi-Fi setup): reply to the sender. */
+            s_peer_addr = from;
+            s_has_peer = true;
+            char reply[240];
+            bridge_command((const char *)buf + 1, reply, sizeof(reply));
+            if (reply[0] == '{') {
+                net_send_event(reply);
+            } else {
+                char json[320];
+                snprintf(json, sizeof(json), "{\"t\":\"reply\",\"text\":\"%s\"}", reply);
+                net_send_event(json);
+            }
             break;
+        }
         default:
             break;
         }
@@ -150,6 +220,18 @@ static void beacon_task(void *arg)
         if (s_has_peer && xTaskGetTickCount() - s_last_heard > pdMS_TO_TICKS(30000)) {
             s_has_peer = false;
         }
+        /* The saved network did not work for 30 s: use the default one. */
+        if (!s_ip[0] && !s_using_fallback && xTaskGetTickCount() - s_connecting_since > pdMS_TO_TICKS(30000)) {
+            char def_ssid[33], def_pass[64];
+            strlcpy(def_ssid, CONFIG_TRRN_WIFI_SSID, sizeof(def_ssid));
+            strlcpy(def_pass, CONFIG_TRRN_WIFI_PASSWORD, sizeof(def_pass));
+            if (strcmp(s_ssid, def_ssid) != 0) {
+                ESP_LOGW(TRRN_TAG, "could not join \"%s\", trying the default \"%s\"", s_ssid, def_ssid);
+                s_using_fallback = true;
+                apply_wifi(def_ssid, def_pass);
+                esp_wifi_disconnect();
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
@@ -157,10 +239,15 @@ static void beacon_task(void *arg)
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
+        if (id == WIFI_EVENT_STA_DISCONNECTED && s_ip[0]) {
+            s_ip[0] = '\0';
+            s_connecting_since = xTaskGetTickCount();
+        }
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TRRN_TAG, "Wi-Fi connected, IP " IPSTR, IP2STR(&ev->ip_info.ip));
+        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        ESP_LOGI(TRRN_TAG, "Wi-Fi connected to \"%s\", IP %s", s_ssid, s_ip);
     }
 }
 
@@ -174,11 +261,14 @@ void net_start(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
 
-    wifi_config_t wc = {0};
-    strlcpy((char *)wc.sta.ssid, CONFIG_TRRN_WIFI_SSID, sizeof(wc.sta.ssid));
-    strlcpy((char *)wc.sta.password, CONFIG_TRRN_WIFI_PASSWORD, sizeof(wc.sta.password));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    char ssid[33], pass[64];
+    if (!load_wifi(ssid, sizeof(ssid), pass, sizeof(pass))) {
+        strlcpy(ssid, CONFIG_TRRN_WIFI_SSID, sizeof(ssid));
+        strlcpy(pass, CONFIG_TRRN_WIFI_PASSWORD, sizeof(pass));
+        s_using_fallback = true;
+    }
+    apply_wifi(ssid, pass);
     ESP_ERROR_CHECK(esp_wifi_start());
     /* Modem sleep is required while Bluetooth runs alongside Wi-Fi. */
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
