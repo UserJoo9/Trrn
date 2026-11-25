@@ -435,6 +435,11 @@ void net_handle_packet(uint8_t *buf, int n, const struct sockaddr_in *from)
         hfp_audio_from_peer(buf + 3, half);
         break;
     }
+    case TRRN_PKT_UPDATE:
+        if (!from) {
+            ota_usb_packet(buf, n);
+        }
+        break;
     case TRRN_PKT_COMMAND: {
         s_last_heard = xTaskGetTickCount();
         buf[n] = '\0';

@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.8.1"
+#define TRRN_FW_VERSION "1.9.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -25,6 +25,8 @@
 /* both ways: sequence number, this 20 ms frame, then the previous one again,
  * so a single lost packet is filled in from the next one. */
 #define TRRN_PKT_AUDIO_RED 'R'
+/* app -> bridge over the cable: firmware update steps (bridge_ota.c). */
+#define TRRN_PKT_UPDATE 'U'
 #define TRRN_PKT_COMMAND 'C' /* app -> bridge: text command */
 #define TRRN_PKT_EVENT 'E'   /* bridge -> app: JSON event */
 
@@ -56,6 +58,8 @@ void net_handle_packet(uint8_t *buf, int n, const struct sockaddr_in *from);
 
 /* bridge_ota.c */
 void ota_start(void);
+/* An update packet ('U') from the cable link. */
+void ota_usb_packet(const uint8_t *p, int n);
 
 /* bridge_net.c */
 void net_start(void);

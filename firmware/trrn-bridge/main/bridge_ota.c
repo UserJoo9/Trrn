@@ -180,3 +180,104 @@ void ota_start(void)
     xTaskCreatePinnedToCore(ota_task, "trrn_ota", 4096, NULL, 3, NULL, 1);
     xTaskCreate(mark_valid_task, "trrn_valid", 2560, NULL, 2, NULL);
 }
+
+/* ---- updates over the USB cable ----------------------------------------
+ * Packet 'U' on the cable link (bridge_usb.c), one step at a time, each
+ * answered with an event {"t":"ota","state":...}:
+ *   'U' 'B' size (4 LE) sha256 (32)   -> ready / err
+ *   'U' 'D' offset (4 LE) data        -> next (with the next offset) / err
+ *   'U' 'F'                           -> ok (then restart) / err
+ */
+static esp_ota_handle_t s_usb_ota;
+static const esp_partition_t *s_usb_slot;
+static mbedtls_sha256_context s_usb_sha;
+static uint32_t s_usb_size, s_usb_got;
+static uint8_t s_usb_want[32];
+static bool s_usb_busy;
+
+static void ota_event(const char *state, const char *detail)
+{
+    char json[160];
+    snprintf(json, sizeof(json), "{\"t\":\"ota\",\"state\":\"%s\",\"at\":%lu,\"detail\":\"%s\"}", state,
+             (unsigned long)s_usb_got, detail);
+    net_send_event(json);
+}
+
+static void usb_ota_abort(const char *why)
+{
+    if (s_usb_busy) {
+        esp_ota_abort(s_usb_ota);
+        mbedtls_sha256_free(&s_usb_sha);
+    }
+    s_usb_busy = false;
+    ota_event("err", why);
+}
+
+void ota_usb_packet(const uint8_t *p, int n)
+{
+    if (n < 2) {
+        return;
+    }
+    uint8_t step = p[1];
+    if (step == 'B' && n >= 2 + 4 + 32) {
+        if (s_usb_busy) {
+            esp_ota_abort(s_usb_ota);
+            mbedtls_sha256_free(&s_usb_sha);
+            s_usb_busy = false;
+        }
+        if (hfp_call_audio_open()) {
+            ota_event("err", "busy: a call is using the board");
+            return;
+        }
+        s_usb_size = p[2] | (p[3] << 8) | (p[4] << 16) | ((uint32_t)p[5] << 24);
+        memcpy(s_usb_want, p + 6, 32);
+        s_usb_got = 0;
+        s_usb_slot = esp_ota_get_next_update_partition(NULL);
+        if (!s_usb_slot || s_usb_size == 0 || s_usb_size > s_usb_slot->size ||
+            esp_ota_begin(s_usb_slot, s_usb_size, &s_usb_ota) != ESP_OK) {
+            ota_event("err", "could not prepare the update slot");
+            return;
+        }
+        mbedtls_sha256_init(&s_usb_sha);
+        mbedtls_sha256_starts(&s_usb_sha, 0);
+        s_usb_busy = true;
+        ota_event("ready", "");
+    } else if (step == 'D' && n >= 6 && s_usb_busy) {
+        uint32_t off = p[2] | (p[3] << 8) | (p[4] << 16) | ((uint32_t)p[5] << 24);
+        if (off != s_usb_got) {
+            /* A repeat of a chunk already written, or a gap: ask for ours. */
+            ota_event("next", "");
+            return;
+        }
+        int len = n - 6;
+        if (s_usb_got + len > s_usb_size) {
+            usb_ota_abort("too much data");
+            return;
+        }
+        mbedtls_sha256_update(&s_usb_sha, p + 6, len);
+        if (esp_ota_write(s_usb_ota, p + 6, len) != ESP_OK) {
+            usb_ota_abort("flash write failed");
+            return;
+        }
+        s_usb_got += len;
+        ota_event("next", "");
+    } else if (step == 'F' && s_usb_busy) {
+        uint8_t digest[32];
+        mbedtls_sha256_finish(&s_usb_sha, digest);
+        mbedtls_sha256_free(&s_usb_sha);
+        s_usb_busy = false;
+        if (s_usb_got != s_usb_size || memcmp(digest, s_usb_want, 32) != 0) {
+            esp_ota_abort(s_usb_ota);
+            ota_event("err", "checksum mismatch");
+            return;
+        }
+        if (esp_ota_end(s_usb_ota) != ESP_OK || esp_ota_set_boot_partition(s_usb_slot) != ESP_OK) {
+            ota_event("err", "the image is not a valid bridge firmware");
+            return;
+        }
+        ota_event("ok", "");
+        ESP_LOGE(TRRN_TAG, "update over the cable: done, restarting");
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
+}
