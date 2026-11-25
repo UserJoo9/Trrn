@@ -72,6 +72,9 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   /// Call audio from the board, always converted to 16 kHz.
   void Function(Uint8List pcm16k)? onAudio;
 
+  /// Human-readable diagnostic lines for HostService.log.
+  void Function(String line)? onLog;
+
   bool get found {
     if (cableUp) return true;
     final seen = _lastBeacon ?? _lastEvent;
@@ -102,7 +105,15 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         _onData(e);
         if (!was) notifyListeners();
       } else if (e is Map) {
+        final prevUsb = usb;
         usb = '${e['usb'] ?? 'none'}';
+        if (usb != prevUsb) {
+          if (usb == 'open') {
+            onLog?.call('كابل البوردة: متوصل');
+          } else if (prevUsb == 'open') {
+            onLog?.call('كابل البوردة: اتفصل ($usb)');
+          }
+        }
         if (usb == 'open') {
           // Say hello on the cable right away (the board answers with its status).
           _usbMethods.invokeMethod('send', {
@@ -225,6 +236,10 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     var tick = 0;
     var wasFound = false;
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      // If USB dropped transiently while still attached & permitted, reopen silently.
+      if (usb == 'none') {
+        _usbMethods.invokeMethod('reopenIfPermitted').catchError((_) {});
+      }
       // Hello keeps the board sending its audio here; STATUS now and then.
       _send(Uint8List.fromList([0x48]));
       if (tick++ % 5 == 0) command('STATUS');
@@ -312,12 +327,19 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     switch (e['t']) {
       case 'status':
         final up = (e['up'] as num?)?.toInt();
+        final reset = (e['reset'] as num?)?.toInt();
         if (up != null && (_lastUp == null || up < _lastUp!)) {
           // First status, or the board restarted: say why.
+          final why = _resetLabel(reset);
           debugPrint(
-            '[TrrnBoard] board ${e['fw']} up ${up}s, last reset reason ${e['reset']}, '
+            '[TrrnBoard] board ${e['fw']} up ${up}s, last reset reason $reset ($why), '
             'heap ${e['heap'] ?? '?'}',
           );
+          if (_lastUp != null) {
+            onLog?.call('البوردة عملت ريستارت ($why، بعد $_lastUp ث)');
+          } else if (reset != null) {
+            onLog?.call('البوردة ${e['fw'] ?? ''}: آخر تشغيل ($why)');
+          }
         }
         _lastUp = up;
         firmware = '${e['fw'] ?? firmware}';
@@ -327,7 +349,13 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         audioRate = (e['audio_rate'] as num?)?.toInt() ?? audioRate;
         wifiErr = (e['wifi_err'] as num?)?.toInt() ?? 0;
       case 'phone':
+        final prevBt = bluetooth;
         bluetooth = e['state'] == 'connected' ? 'connected' : 'known';
+        if (prevBt == 'connected' && bluetooth != 'connected') {
+          onLog?.call('بلوتوث البوردة فصل (hfp=${e['hfp_state'] ?? '?'})');
+        } else if (prevBt.isNotEmpty && prevBt != 'connected' && bluetooth == 'connected') {
+          onLog?.call('بلوتوث البوردة رجع اتصل');
+        }
       case 'audio':
         audioRate = (e['rate'] as num?)?.toInt() ?? 0;
       case 'reply':
@@ -548,6 +576,17 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
       debugPrint('board link: $e');
     }
   }
+
+  static String _resetLabel(int? code) => switch (code) {
+    1 => 'توصيل كهربا',
+    3 => 'سوفت وير',
+    4 => 'كرَاش/Panic',
+    5 || 6 || 7 => 'واتش دوج',
+    9 => 'ضعف كهربا/Brownout',
+    14 => 'تذبذب كهربا',
+    null => 'غير معروف',
+    _ => 'كود $code',
+  };
 
   /// 8 kHz -> 16 kHz: each sample twice (good enough for telephone audio).
   static Uint8List _upsample(Uint8List pcm) {

@@ -102,6 +102,15 @@ enum ContactsBridge {
 // MARK: - In-call screen
 
 final class InCallModel: ObservableObject {
+  struct AudioRoute: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let symbol: String
+    let isSpeaker: Bool
+    let portUid: String?
+    let selected: Bool
+  }
+
   @Published var name = ""
   @Published var number = ""
   @Published var sim = ""
@@ -112,8 +121,29 @@ final class InCallModel: ObservableObject {
   @Published var held = false
   @Published var canHold = false
   @Published var speaker = false
+  @Published var routes: [AudioRoute] = []
+  @Published var routeSymbol = "iphone"
+  @Published var routeLabel = "الصوت"
+  @Published var routeActive = false
   @Published var keypad = false
   @Published var typed = ""
+
+  private var routeObserver: NSObjectProtocol?
+
+  init() {
+    syncAudioRoute()
+    routeObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.syncAudioRoute()
+    }
+  }
+
+  deinit {
+    if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+  }
 
   func update(_ p: [String: Any]) {
     if let v = p["name"] as? String { name = v }
@@ -127,6 +157,106 @@ final class InCallModel: ObservableObject {
     if let v = p["muted"] as? Bool { muted = v }
     if let v = p["held"] as? Bool { held = v }
     if let v = p["canHold"] as? Bool { canHold = v }
+    syncAudioRoute()
+  }
+
+  func syncAudioRoute() {
+    let session = AVAudioSession.sharedInstance()
+    let currentOut = session.currentRoute.outputs.first
+    let isSpeaker = currentOut?.portType == .builtInSpeaker
+    let externalActive = currentOut != nil
+      && currentOut?.portType != .builtInReceiver
+      && currentOut?.portType != .builtInSpeaker
+
+    var list: [AudioRoute] = [
+      AudioRoute(
+        id: "earpiece",
+        name: "آيفون",
+        symbol: "iphone",
+        isSpeaker: false,
+        portUid: nil,
+        selected: !isSpeaker && !externalActive
+      ),
+      AudioRoute(
+        id: "speaker",
+        name: "سبيكر",
+        symbol: "speaker.wave.2.fill",
+        isSpeaker: true,
+        portUid: nil,
+        selected: isSpeaker
+      ),
+    ]
+    for port in session.availableInputs ?? [] where port.portType != .builtInMic {
+      let sym = Self.symbol(for: port)
+      let isCurrent = !isSpeaker && (
+        session.currentRoute.inputs.first?.uid == port.uid
+          || (externalActive && currentOut?.portName == port.portName)
+      )
+      list.append(AudioRoute(
+        id: port.uid,
+        name: port.portName,
+        symbol: sym,
+        isSpeaker: false,
+        portUid: port.uid,
+        selected: isCurrent
+      ))
+    }
+
+    speaker = isSpeaker
+    routes = list
+    routeActive = isSpeaker || externalActive
+    if isSpeaker {
+      routeSymbol = "speaker.wave.2.fill"
+      routeLabel = "سبيكر"
+    } else if externalActive, let out = currentOut {
+      routeSymbol = Self.symbol(for: out)
+      routeLabel = out.portName
+    } else {
+      routeSymbol = "iphone"
+      routeLabel = "الصوت"
+    }
+  }
+
+  func toggleSpeaker() {
+    let session = AVAudioSession.sharedInstance()
+    if speaker {
+      try? session.overrideOutputAudioPort(.none)
+    } else {
+      if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+        try? session.setPreferredInput(mic)
+      }
+      try? session.overrideOutputAudioPort(.speaker)
+    }
+    syncAudioRoute()
+  }
+
+  func selectRoute(_ route: AudioRoute) {
+    let session = AVAudioSession.sharedInstance()
+    if route.isSpeaker {
+      if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+        try? session.setPreferredInput(mic)
+      }
+      try? session.overrideOutputAudioPort(.speaker)
+    } else if let uid = route.portUid,
+              let port = session.availableInputs?.first(where: { $0.uid == uid }) {
+      try? session.overrideOutputAudioPort(.none)
+      try? session.setPreferredInput(port)
+    } else {
+      try? session.overrideOutputAudioPort(.none)
+      if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+        try? session.setPreferredInput(mic)
+      }
+    }
+    syncAudioRoute()
+  }
+
+  private static func symbol(for port: AVAudioSessionPortDescription) -> String {
+    if port.portName.localizedCaseInsensitiveContains("airpods") { return "airpodspro" }
+    if port.portType == .bluetoothHFP || port.portType == .bluetoothA2DP || port.portType == .bluetoothLE {
+      return "headphones"
+    }
+    if port.portType == .carAudio { return "car.fill" }
+    return "headphones"
   }
 }
 
@@ -203,15 +333,31 @@ struct InCallView: View {
           model.keypad = true
         }
         CallButton(symbol: "speaker.wave.2.fill", label: "سبيكر", on: model.speaker, enabled: true) {
-          model.speaker.toggle()
-          let session = AVAudioSession.sharedInstance()
-          try? session.overrideOutputAudioPort(model.speaker ? .speaker : .none)
+          model.toggleSpeaker()
         }
         VStack(spacing: 8) {
-          RoutePicker()
-            .frame(width: 76, height: 76)
-            .modifier(GlassShape(round: true, tint: nil))
-          Text("الصوت").font(.footnote).lineLimit(1)
+          Menu {
+            ForEach(model.routes) { route in
+              Button {
+                model.selectRoute(route)
+              } label: {
+                if route.selected {
+                  Label(route.name, systemImage: "checkmark")
+                } else {
+                  Label(route.name, systemImage: route.symbol)
+                }
+              }
+            }
+          } label: {
+            Image(systemName: model.routeSymbol)
+              .font(.system(size: 28, weight: .medium))
+              .foregroundStyle(model.routeActive ? Color.black : Color.white)
+              .frame(width: 76, height: 76)
+              .background(Circle().fill(model.routeActive ? Color.white : Color.clear))
+              .contentShape(Circle())
+          }
+          .modifier(GlassShape(round: true, tint: nil))
+          Text(model.routeLabel).font(.footnote).lineLimit(1)
         }
         // Always in the same place; greyed out when the call cannot be held.
         CallButton(symbol: "pause.fill", label: "انتظار", on: model.held, enabled: model.controls && model.canHold) {
@@ -299,19 +445,6 @@ struct CallButton: View {
   }
 }
 
-/// The system audio route picker (iPhone, speaker, AirPods, car).
-struct RoutePicker: UIViewRepresentable {
-  func makeUIView(context: Context) -> AVRoutePickerView {
-    let view = AVRoutePickerView()
-    view.tintColor = .white
-    view.activeTintColor = .systemBlue
-    view.prioritizesVideoDevices = false
-    return view
-  }
-
-  func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
-}
-
 /// Shows [InCallView] full screen while the SIM phone's call is active.
 /// "trrn/incall": Dart -> native `show` / `update` (payload), `hide`;
 /// native -> Dart `mute` bool, `hold` bool, `dtmf` digit, `end`.
@@ -362,6 +495,10 @@ final class InCallController {
     host = nil
     model = nil
   }
+
+  func refreshRoute() {
+    model?.syncAudioRoute()
+  }
 }
 
 // MARK: - Call audio
@@ -391,6 +528,7 @@ final class VoiceEngine {
   private var wanted = false
   private var sessionActive = false
   private var captureMic = false
+  private var activeInputFormat: AVAudioFormat?
 
   func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "trrn/voice", binaryMessenger: messenger)
@@ -431,6 +569,9 @@ final class VoiceEngine {
   func sessionActivated() {
     print("[TrrnVoice] CallKit audio session activated")
     sessionActive = true
+    DispatchQueue.main.async {
+      InCallController.shared.refreshRoute()
+    }
     startIfReady()
   }
 
@@ -446,7 +587,12 @@ final class VoiceEngine {
     guard wanted, engine == nil else { return }
     print("[TrrnVoice] starting engine, CallKit session active=\(sessionActive)")
     if !sessionActive {
-      // No CallKit call (should not happen during a call): activate it ourselves.
+      if CallKitController.shared.hasActiveCall {
+        // CallKit owns the audio session; wait for provider(_:didActivate:).
+        print("[TrrnVoice] waiting for CallKit audio session activation")
+        return
+      }
+      // No CallKit call (e.g. joined an already-active call): activate it ourselves.
       VoiceEngine.configureSession()
       do { try AVAudioSession.sharedInstance().setActive(true) } catch {
         print("[TrrnVoice] could not activate the audio session: \(error)")
@@ -491,14 +637,17 @@ final class VoiceEngine {
         self?.capture(buffer)
       }
       inputFormat = format
+      activeInputFormat = format
     }
-    // A route change can stop the engine; if it did, build it again.
+    // A route change can stop the engine or change the mic format (e.g. earpiece -> Bluetooth): rebuild it.
     configObserver = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
     ) { [weak self] _ in
       guard let self, let engine = self.engine else { return }
-      print("[TrrnVoice] engine configuration changed, running=\(engine.isRunning)")
-      if !engine.isRunning {
+      let formatChanged = self.captureMic && self.activeInputFormat != nil
+        && engine.inputNode.outputFormat(forBus: 0) != self.activeInputFormat
+      print("[TrrnVoice] engine configuration changed, running=\(engine.isRunning), formatChanged=\(formatChanged)")
+      if !engine.isRunning || formatChanged {
         self.stopEngine()
         self.retryLater()
       }
@@ -548,6 +697,7 @@ final class VoiceEngine {
     self.engine = nil
     player = nil
     converter = nil
+    activeInputFormat = nil
     pending.removeAll()
   }
 
@@ -956,6 +1106,8 @@ final class CallKitController: NSObject, CXProviderDelegate {
   private var current: UUID?
   private var outgoing = false
   private var connected = false
+
+  var hasActiveCall: Bool { current != nil }
 
   override init() {
     let config = CXProviderConfiguration()

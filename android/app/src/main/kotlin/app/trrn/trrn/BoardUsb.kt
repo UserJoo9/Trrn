@@ -67,6 +67,10 @@ class BoardUsb(private val context: Context, messenger: BinaryMessenger) {
                     open()
                     result.success(null)
                 }
+                "reopenIfPermitted" -> {
+                    open(askPermission = false)
+                    result.success(port != null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -102,8 +106,8 @@ class BoardUsb(private val context: Context, messenger: BinaryMessenger) {
         main.post { events?.success(mapOf("usb" to state)) }
     }
 
-    /** Opens the board's serial port if it is plugged in (asks permission once). */
-    fun open() {
+    /** Opens the board's serial port if it is plugged in (asks permission once when [askPermission]). */
+    fun open(askPermission: Boolean = true) {
         if (port != null) return
         val driver = UsbSerialProber.getDefaultProber().findAllDrivers(usb)
             .firstOrNull { it.device.vendorId == CP210X_VENDOR }
@@ -112,6 +116,7 @@ class BoardUsb(private val context: Context, messenger: BinaryMessenger) {
             return
         }
         if (!usb.hasPermission(driver.device)) {
+            if (!askPermission) return
             setState("no_permission")
             val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
             val intent = Intent(ACTION_PERMISSION).setPackage(context.packageName)

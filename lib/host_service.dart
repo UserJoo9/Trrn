@@ -57,6 +57,7 @@ class HostService extends ChangeNotifier {
   void _wireBoard() {
     if (_boardWired) return;
     _boardWired = true;
+    board.onLog = _log;
     var wasReady = false;
     board.addListener(() {
       // The board came back during a call (it restarted): send the call's
