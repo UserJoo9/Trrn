@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'voice_udp.dart';
 
@@ -72,8 +73,66 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
 
   bool get callLinkReady => found && bluetooth == 'connected';
 
+  // ---- setup over Bluetooth (BoardSerial.kt / firmware bridge_spp.c) ----
+
+  static const _bt = MethodChannel('trrn/board_bt');
+
+  /// This phone is paired with the board, so setup commands can go over
+  /// Bluetooth when the board is on no Wi-Fi network (firmware 1.6+).
+  bool btPaired = false;
+  bool _btBusy = false;
+
+  /// Why the board's last attempt to join Wi-Fi failed (ESP-IDF reason), 0
+  /// when it joined.
+  int wifiErr = 0;
+
+  /// How setup commands reach the board: wifi, bluetooth or none.
+  String get channel => found ? 'wifi' : (btPaired ? 'bluetooth' : 'none');
+  bool get reachable => found || btPaired;
+
+  Future<void> refreshBluetooth() async {
+    try {
+      btPaired = await _bt.invokeMethod<bool>('available') ?? false;
+    } on PlatformException {
+      btPaired = false;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _btCommand(String text) async {
+    if (_btBusy) {
+      // One at a time over the serial channel.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    _btBusy = true;
+    try {
+      final reply = await _bt.invokeMethod<String>('command', {'text': text});
+      if (reply == null) {
+        if (text == 'SCAN') scanning = false;
+        lastReply = 'ERR bluetooth';
+        notifyListeners();
+        return;
+      }
+      if (reply.startsWith('{')) {
+        try {
+          _onEvent(jsonDecode(reply) as Map<String, Object?>);
+        } on FormatException {
+          // Ignore a broken reply.
+        }
+      } else {
+        _onEvent({'t': 'reply', 'text': reply});
+      }
+    } on PlatformException {
+      lastReply = 'ERR bluetooth';
+      notifyListeners();
+    } finally {
+      _btBusy = false;
+    }
+  }
+
   Future<void> start() async {
     if (_sock != null) return;
+    refreshBluetooth();
     try {
       _beacon = await RawDatagramSocket.bind(
         InternetAddress.anyIPv4,
@@ -186,6 +245,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         ip = '${e['ip'] ?? ip}';
         bluetooth = '${e['bt'] ?? bluetooth}';
         audioRate = (e['audio_rate'] as num?)?.toInt() ?? audioRate;
+        wifiErr = (e['wifi_err'] as num?)?.toInt() ?? 0;
       case 'phone':
         bluetooth = e['state'] == 'connected' ? 'connected' : 'known';
       case 'audio':
@@ -227,6 +287,10 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
 
   @override
   void command(String text) {
+    if (!found && btPaired) {
+      _btCommand(text);
+      return;
+    }
     _send(Uint8List.fromList([0x43, ...utf8.encode(text)]));
   }
 

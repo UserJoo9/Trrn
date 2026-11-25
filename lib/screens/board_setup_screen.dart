@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../board_link.dart';
 import '../board_updater.dart';
 import '../host_service.dart';
 
@@ -34,7 +35,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
         setState(() => _ssid.text = name!);
       }
     });
-    host.board.command('STATUS');
+    host.board.refreshBluetooth().then((_) => host.board.command('STATUS'));
     BoardUpdater.instance.loadVersion();
   }
 
@@ -51,12 +52,34 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
     host.board.lastReply = '';
     host.board.command('WIFI:$ssid\t${_password.text}');
     setState(() => _result = 'wifi');
+    // The board restarts and tries the network: ask how it went.
+    for (final s in const [15, 30, 50, 80]) {
+      Future<void>.delayed(Duration(seconds: s), () {
+        if (mounted) host.board.command('STATUS');
+      });
+    }
   }
 
   void _reboot() {
     host.board.lastReply = '';
     host.board.command('REBOOT');
     setState(() => _result = 'reboot');
+  }
+
+  /// Where the board's Wi-Fi stands, from its status.
+  static String _wifiState(BoardLink board) {
+    if (board.firmware.isEmpty) return '';
+    if (board.ip.isNotEmpty) {
+      return 'البوردة داخلة على «${board.wifi}» وعنوانها ${board.ip}';
+    }
+    final err = board.wifiErr;
+    final why = switch (err) {
+      0 => 'لسه بتحاول',
+      15 || 202 || 204 || 2 => 'الباسورد غلط',
+      201 => 'مش لاقية الشبكة دي (لازم تكون 2.4 جيجا وقريبة)',
+      _ => 'ما قدرتش تدخل (كود $err)',
+    };
+    return 'البوردة بتحاول تدخل على «${board.wifi}»: $why';
   }
 
   @override
@@ -82,7 +105,11 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                     color: board.found ? scheme.onPrimaryContainer : null,
                   ),
                   title: Text(
-                    board.found ? 'لقيت البوردة' : 'بدوّر على البوردة...',
+                    board.found
+                        ? 'لقيت البوردة على الواي فاي'
+                        : board.btPaired
+                        ? 'بكلّم البوردة بالبلوتوث'
+                        : 'بدوّر على البوردة...',
                   ),
                   subtitle: Text(
                     board.found
@@ -92,8 +119,12 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                             if (board.firmware.isNotEmpty)
                               'نسخة ${board.firmware}',
                           ].join(' · ')
-                        : 'لازم البوردة تكون على واي فاي يوصلها بالتليفون ده. أول مرة: '
-                              'شغّل الـhotspot على التليفون ده باسم Trrn وباسورد trrn12345.',
+                        : board.btPaired
+                        ? 'البوردة مش على شبكة التليفون ده دلوقتي، فبكلّمها بالبلوتوث: '
+                              'تقدر تختار لها شبكة من تحت.'
+                              '${board.firmware.isEmpty ? '' : ' · نسخة ${board.firmware}'}'
+                        : 'اربط البوردة بالبلوتوث الأول (خطوة ١)، أو شغّل الـhotspot على '
+                              'التليفون ده باسم Trrn وباسورد trrn12345.',
                   ),
                 ),
               ),
@@ -104,7 +135,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                   children: [
                     ListTile(
                       leading: Icon(
-                        board.bluetooth == 'connected'
+                        board.bluetooth == 'connected' || board.btPaired
                             ? Icons.bluetooth_connected
                             : Icons.bluetooth,
                         color: board.bluetooth == 'connected'
@@ -159,7 +190,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                       Align(
                         alignment: AlignmentDirectional.centerStart,
                         child: TextButton.icon(
-                          onPressed: board.found && !board.scanning
+                          onPressed: board.reachable && !board.scanning
                               ? board.scan
                               : null,
                           icon: board.scanning
@@ -215,9 +246,20 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _wifiState(board),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: board.ip.isNotEmpty
+                              ? scheme.primary
+                              : board.wifiErr != 0
+                              ? scheme.error
+                              : null,
+                        ),
+                      ),
                       const SizedBox(height: 16),
                       FilledButton.icon(
-                        onPressed: board.found ? _sendWifi : null,
+                        onPressed: board.reachable ? _sendWifi : null,
                         icon: const Icon(Icons.send),
                         label: const Text('ابعتها للبوردة'),
                       ),
@@ -232,7 +274,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                   leading: const Icon(Icons.restart_alt),
                   title: const Text('إعادة تشغيل البوردة'),
                   trailing: OutlinedButton(
-                    onPressed: board.found ? _reboot : null,
+                    onPressed: board.reachable ? _reboot : null,
                     child: const Text('ريستارت'),
                   ),
                 ),

@@ -88,6 +88,7 @@ class TrrnApplication : Application() {
         val engine = FlutterEngine(this)
         setUpChannels(engine)
         CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
+        BoardSerial(this, engine.dartExecutor.binaryMessenger)
         val ble = BleBeacon(
             this,
             onCommand = { command ->
