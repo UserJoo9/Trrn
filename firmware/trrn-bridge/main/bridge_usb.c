@@ -34,6 +34,15 @@ static volatile TickType_t s_last_frame;
 static volatile bool s_active;
 static bool s_hello_seen;
 static bool s_wifi_off;
+/* Frames that arrived broken (bad CRC or length): bytes lost on the way in. */
+static volatile uint32_t s_bad;
+
+uint32_t usb_take_bad(void)
+{
+    uint32_t b = s_bad;
+    s_bad = 0;
+    return b;
+}
 
 static uint8_t crc8(const uint8_t *d, size_t n)
 {
@@ -113,8 +122,14 @@ static void text_line(char *line)
     xSemaphoreGive(s_tx_lock);
 }
 
+static bool install(void);
+
 static void usb_task(void *arg)
 {
+    if (!install()) {
+        vTaskDelete(NULL);
+        return;
+    }
     static uint8_t frame[FRAME_MAX + 2];
     static char line[128];
     size_t line_len = 0;
@@ -153,6 +168,9 @@ static void usb_task(void *arg)
                 want |= (size_t)c << 8;
                 got = 0;
                 st = (want > 0 && want <= FRAME_MAX) ? BODY : IDLE;
+                if (st == IDLE) {
+                    s_bad++;
+                }
                 break;
             case BODY:
                 frame[got++] = c;
@@ -166,6 +184,8 @@ static void usb_task(void *arg)
                     s_last_frame = xTaskGetTickCount();
                     set_active(true);
                     net_handle_packet(frame, (int)want, NULL);
+                } else {
+                    s_bad++;
                 }
                 break;
             }
@@ -173,9 +193,11 @@ static void usb_task(void *arg)
     }
 }
 
-void usb_start(void)
+/* Runs on core 1: the UART interrupt is attached to the core that installs
+ * the driver, and core 0 is busy with the Bluetooth controller (a late
+ * interrupt overflows the 128-byte receive FIFO at this speed). */
+static bool install(void)
 {
-    s_tx_lock = xSemaphoreCreateMutex();
     uart_config_t cfg = {
         .baud_rate = USB_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -184,10 +206,20 @@ void usb_start(void)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    if (uart_driver_install(USB_UART, 8192, 8192, 0, NULL, 0) != ESP_OK) {
+    uart_driver_delete(USB_UART);
+    if (uart_driver_install(USB_UART, 16384, 8192, 0, NULL, 0) != ESP_OK) {
         ESP_LOGW(TRRN_TAG, "USB cable link unavailable");
-        return;
+        return false;
     }
     uart_param_config(USB_UART, &cfg);
-    xTaskCreatePinnedToCore(usb_task, "trrn_usb", 4096, NULL, 9, NULL, 0);
+    /* Move bytes out of the FIFO early. */
+    uart_set_rx_full_threshold(USB_UART, 64);
+    uart_set_rx_timeout(USB_UART, 4);
+    return true;
+}
+
+void usb_start(void)
+{
+    s_tx_lock = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(usb_task, "trrn_usb", 4096, NULL, 12, NULL, 1);
 }

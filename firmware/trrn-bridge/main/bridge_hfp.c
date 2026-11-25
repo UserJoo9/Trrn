@@ -192,11 +192,28 @@ static uint32_t audio_to_phone(uint8_t *buf, uint32_t len)
     return len;
 }
 
-void hfp_audio_from_peer(const uint8_t *pcm, size_t len)
+/* Soft limiter: the iPhone's voice arrives close to full scale, which
+ * clips in the call (buzzing). Above half scale, halve the excess. */
+static void limit(uint8_t *pcm, size_t len)
+{
+    int16_t *s = (int16_t *)pcm;
+    for (size_t i = 0; i < len / 2; i++) {
+        int v = s[i];
+        int a = v < 0 ? -v : v;
+        if (a > 16384) {
+            a = 16384 + (a - 16384) / 2;
+            s[i] = (int16_t)(v < 0 ? -a : a);
+        }
+    }
+}
+
+void hfp_audio_from_peer(const uint8_t *pcm_in, size_t len)
 {
     if (!s_jb || s_audio_rate == 0) {
         return;
     }
+    uint8_t *pcm = (uint8_t *)pcm_in;
+    limit(pcm, len);
     portENTER_CRITICAL(&s_jb_lock);
     /* Too much delay built up (a burst after a stall): drop just the oldest
      * excess, so a long gap costs a short cut instead of a big jump. */
@@ -280,10 +297,10 @@ static void stats_task(void *arg)
         snprintf(json, sizeof(json),
                  "{\"t\":\"stats\",\"rate\":%d,\"sco_in\":%" PRIu32 ",\"sco_out\":%" PRIu32 ",\"real\":%" PRIu32
                  ",\"conceal\":%" PRIu32 ",\"silence\":%" PRIu32 ",\"under\":%" PRIu32 ",\"drop\":%" PRIu32
-                 ",\"jb_ms\":%d,\"target_ms\":%d,\"peak_in\":%d,\"peak_out\":%d,%s}",
+                 ",\"jb_ms\":%d,\"target_ms\":%d,\"peak_in\":%d,\"peak_out\":%d,\"usb\":%d,\"usb_bad\":%" PRIu32 ",%s}",
                  s_audio_rate, s_st.sco_in, s_st.sco_out, s_st.out_real, s_st.out_conceal, s_st.out_silence,
                  s_st.underruns, s_st.overflow_drop, (int)(s_jb_fill / bytes_per_ms()), s_target_ms, s_st.peak_in,
-                 s_st.peak_out, net);
+                 s_st.peak_out, usb_active(), usb_take_bad(), net);
         ESP_LOGI(TRRN_TAG, "%s", json);
         net_send_event(json);
         memset(&s_st, 0, sizeof(s_st));
