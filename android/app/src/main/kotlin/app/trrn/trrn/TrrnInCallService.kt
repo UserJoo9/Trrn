@@ -97,6 +97,25 @@ class TrrnInCallService : InCallService() {
         return true
     }
 
+    /**
+     * Sends the call's audio to the Bluetooth hands-free device (the Trrn
+     * board) or back to the earpiece.
+     */
+    fun route(bluetooth: Boolean): Boolean {
+        val state = callAudioState ?: return false
+        if (bluetooth) {
+            if (state.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH == 0) {
+                Log.w(TAG, "no Bluetooth route for this call")
+                return false
+            }
+            setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
+        } else if (state.route == CallAudioState.ROUTE_BLUETOOTH) {
+            setAudioRoute(CallAudioState.ROUTE_EARPIECE)
+        }
+        Log.i(TAG, "route bluetooth=$bluetooth (was ${state.route})")
+        return true
+    }
+
     fun answer(): Boolean {
         val call = calls.firstOrNull { it.details.state == Call.STATE_RINGING } ?: return false
         call.answer(VideoProfile.STATE_AUDIO_ONLY)

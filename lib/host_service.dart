@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'audio_choice.dart';
+import 'board_link.dart';
 import 'protocol.dart';
 import 'sims.dart';
 
@@ -46,6 +48,42 @@ class HostService extends ChangeNotifier {
   }
 
   static const _audioFrames = EventChannel('trrn/audio_frames');
+
+  /// The ESP32 bridge (Bluetooth hands-free device of this phone).
+  final BoardLink board = BoardLink();
+  bool _boardWired = false;
+
+  void _wireBoard() {
+    if (_boardWired) return;
+    _boardWired = true;
+    board.addListener(() {
+      notifyListeners();
+      for (final ws in _clients.toList()) {
+        _sendAudio(ws);
+      }
+      _syncAudio();
+    });
+    // The call's audio from the board goes to the other phone.
+    board.onAudio = (pcm) {
+      if (audioMethod == 'board' && audioStreaming) _onAudioFrame(pcm);
+    };
+  }
+
+  BoardState get boardState => BoardState(
+    found: board.found,
+    bluetooth: board.bluetooth,
+    wifi: board.wifi,
+    firmware: board.firmware,
+  );
+
+  /// Moves the current call's audio to the board (true) or the earpiece.
+  Future<void> _route(bool toBoard) async {
+    try {
+      await _methods.invokeMethod('audioRoute', {'bluetooth': toBoard});
+    } on PlatformException {
+      // No call control; Android picks the route.
+    }
+  }
 
   /// How call audio reaches the other phone: none, shizuku, root or board.
   String audioMethod = 'shizuku';
@@ -114,6 +152,8 @@ class HostService extends ChangeNotifier {
       await refreshAudioStatus();
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
       await _startBle();
+      _wireBoard();
+      await board.start();
 
       _server = await HttpServer.bind(
         InternetAddress.anyIPv4,
@@ -261,9 +301,20 @@ class HostService extends ChangeNotifier {
 
     ws.listen(
       (frame) async {
-        // Binary frames would be the other phone's microphone; there is no
-        // way to put it into the call without the ESP32 board yet.
-        if (frame is List<int>) return;
+        // Binary frames are the other phone's microphone: with the board
+        // they go into the call; other methods cannot carry them.
+        if (frame is List<int>) {
+          if (authed &&
+              audioMethod == 'board' &&
+              audioStreaming &&
+              frame.isNotEmpty &&
+              frame[0] == TrrnProtocol.audioUplink) {
+            board.sendAudio(
+              Uint8List.sublistView(Uint8List.fromList(frame), 1),
+            );
+          }
+          return;
+        }
         final msg = TrrnProtocol.decode(frame);
         if (msg == null) return;
         if (!authed) {
@@ -494,6 +545,8 @@ class HostService extends ChangeNotifier {
         );
       }
       _log('مكالمة على التليفون ده: ${next['number']}');
+      // With the board connected, Android would send this call to it too.
+      if (board.callLinkReady) _route(false);
       return;
     }
     if (_localCall) return;
@@ -665,13 +718,17 @@ class HostService extends ChangeNotifier {
   /// the other phone gets keypad tones, mute and hold.
   Future<void> _enableCompanion() async {
     if (_companionAsked) return;
-    if (audioMethod != 'shizuku' && audioMethod != 'root') return;
-    if (audioMethod == 'shizuku' && shizukuState != 'ready') return;
+    if (audioMethod == 'board' && shizukuState == 'ready') {
+      // The board needs call control too (routing, keypad, mute).
+    } else if (audioMethod != 'shizuku' && audioMethod != 'root') {
+      return;
+    }
+    if (audioMethod != 'root' && shizukuState != 'ready') return;
     _companionAsked = true;
     try {
       final ok =
           await _audio.invokeMethod<bool>('enableCompanion', {
-            'method': audioMethod,
+            'method': audioMethod == 'board' ? 'shizuku' : audioMethod,
           }) ??
           false;
       _log(ok ? 'التحكم في المكالمة: جاهز' : 'التحكم في المكالمة: ما اشتغلش');
@@ -707,8 +764,20 @@ class HostService extends ChangeNotifier {
         _lastCall?['state'] == 'active' &&
         _relayed &&
         _clients.isNotEmpty &&
-        (audioMethod == 'shizuku' || audioMethod == 'root');
-    if (want && !audioStreaming) {
+        (audioMethod == 'shizuku' ||
+            audioMethod == 'root' ||
+            (audioMethod == 'board' && board.callLinkReady));
+    if (want && !audioStreaming && audioMethod == 'board') {
+      // The board carries the call both ways: send the call to it over
+      // Bluetooth, so this phone stays silent.
+      await _route(true);
+      audioStreaming = true;
+      _log('الصوت: شغال (البوردة)');
+      notifyListeners();
+      for (final ws in _clients.toList()) {
+        _sendAudio(ws);
+      }
+    } else if (want && !audioStreaming) {
       try {
         final ok =
             await _audio.invokeMethod<bool>('start', {
@@ -737,6 +806,13 @@ class HostService extends ChangeNotifier {
   Future<void> _stopAudio() async {
     if (!audioStreaming) return;
     audioStreaming = false;
+    if (audioMethod == 'board') {
+      notifyListeners();
+      for (final ws in _clients.toList()) {
+        _sendAudio(ws);
+      }
+      return;
+    }
     try {
       await _audio.invokeMethod('stop');
     } on PlatformException {
@@ -765,8 +841,14 @@ class HostService extends ChangeNotifier {
         'shizuku': shizukuState,
         'root': rootAvailable,
         'streaming': audioStreaming,
-        // This phone cannot carry the other phone's voice into the call yet.
-        'uplink': false,
+        // Only the board can carry the other phone's voice into the call.
+        'uplink': audioMethod == 'board' && audioStreaming,
+        'board': {
+          'found': board.found,
+          'bluetooth': board.bluetooth,
+          'wifi': board.wifi,
+          'firmware': board.firmware,
+        },
       }),
     );
   }

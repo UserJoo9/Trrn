@@ -25,8 +25,13 @@ class Voice {
 
   /// Starts playback, and the microphone when [mic] (only when the SIM
   /// phone can put it into the call).
+  bool _mic = false;
+
   Future<void> start({bool mic = false}) async {
+    // The microphone became needed (or not): restart with the new setting.
+    if (_running && _mic != mic) await stop();
     if (_running) return;
+    _mic = mic;
     debugPrint('[TrrnVoice] Dart start');
     _running = true;
     try {

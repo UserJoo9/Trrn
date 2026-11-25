@@ -167,6 +167,15 @@ class TrrnApplication : Application() {
                         result.success(true)
                     }
                     "requestIgnoreBatteryOptimizations" -> result.success(requestIgnoreBatteryOptimizations())
+                    "audioRoute" -> result.success(
+                        TrrnInCallService.instance?.route(call.argument<Boolean>("bluetooth") ?: false) ?: false
+                    )
+                    "openBluetoothSettings" -> {
+                        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        (activity ?: this).startActivity(intent)
+                        result.success(true)
+                    }
+                    "wifiName" -> result.success(wifiName())
                     "answer" -> result.success(TrrnInCallService.instance?.answer() ?: answer())
                     "hangUp" -> result.success(TrrnInCallService.instance?.end() ?: hangUp())
                     "dtmf" -> result.success(
@@ -860,6 +869,18 @@ class TrrnApplication : Application() {
         return byContact.values
             .filter { it.second.isNotEmpty() }
             .map { mapOf("name" to it.first.ifEmpty { it.second.values.first() }, "numbers" to it.second.values.toList()) }
+    }
+
+    /** The Wi-Fi network this phone is on, when Android tells us (needs location on some versions). */
+    @Suppress("DEPRECATION")
+    private fun wifiName(): String {
+        return try {
+            val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            val ssid = wifi.connectionInfo?.ssid?.trim('"') ?: ""
+            if (ssid == "<unknown ssid>") "" else ssid
+        } catch (e: Exception) {
+            ""
+        }
     }
 
     private fun batteryLevel(): Int {

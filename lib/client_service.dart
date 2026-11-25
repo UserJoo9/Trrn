@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 
+import 'audio_choice.dart';
 import 'callkit.dart';
 import 'contact_book.dart';
 import 'protocol.dart';
@@ -91,6 +92,9 @@ class ClientService extends ChangeNotifier {
 
   /// Whether the SIM phone can put this phone's voice into the call.
   bool audioUplink = false;
+
+  /// The SIM phone's ESP32 board, if any.
+  BoardState board = const BoardState();
 
   /// In-call controls on the SIM phone (keypad tones, mute, hold).
   bool controlsAvailable = false;
@@ -292,6 +296,7 @@ class ClientService extends ChangeNotifier {
         audioRoot = msg['root'] == true;
         audioStreaming = msg['streaming'] == true;
         audioUplink = msg['uplink'] == true;
+        board = BoardState.fromJson(msg['board']);
         _syncVoice();
       case TrrnProtocol.sims:
         sims = [

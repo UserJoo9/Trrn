@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../host_service.dart';
+import 'board_setup_screen.dart';
 import '../audio_choice.dart';
 import '../sims.dart';
 
@@ -115,6 +116,19 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
               const SizedBox(height: 24),
               const _SectionHeader('طريقة الصوت'),
               _AudioMethodCard(host: _host),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => BoardSetupScreen(host: _host),
+                    ),
+                  ),
+                  icon: const Icon(Icons.memory_outlined),
+                  label: const Text('إعداد البوردة'),
+                ),
+              ),
             ],
           ),
         );
@@ -650,6 +664,7 @@ class _AudioMethodCard extends StatelessWidget {
                   choice.value,
                   host.shizukuState,
                   host.rootAvailable,
+                  host.boardState,
                 );
                 return ListTile(
                   contentPadding: const EdgeInsetsDirectional.only(
@@ -673,6 +688,7 @@ class _AudioMethodCard extends StatelessWidget {
                       choice.value,
                       host.shizukuState,
                       host.rootAvailable,
+                      host.boardState,
                     ),
                   ),
                   trailing: Row(

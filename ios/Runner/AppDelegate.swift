@@ -404,6 +404,7 @@ final class VoiceEngine {
       case "stop":
         self.wanted = false
         self.stopEngine()
+        self.captureMic = false
       case "play":
         if let data = call.arguments as? FlutterStandardTypedData { self.play(data.data) }
       default:
@@ -460,6 +461,10 @@ final class VoiceEngine {
     var inputFormat: AVAudioFormat?
     if captureMic {
       let input = engine.inputNode
+      // Echo cancellation, so the caller does not hear themselves from the
+      // iPhone's earpiece. Set once, before the engine starts; the
+      // configuration change it causes does not restart a running engine.
+      try? input.setVoiceProcessingEnabled(true)
       let format = input.outputFormat(forBus: 0)
       // While CallKit is still switching routes the hardware can report an
       // empty format; installing a tap with it crashes, so wait and retry.

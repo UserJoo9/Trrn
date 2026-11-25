@@ -8,10 +8,18 @@ import 'glass.dart';
 /// Asks how call audio should travel; the choice is saved on the SIM phone.
 /// An iOS action sheet on the iPhone, a Material sheet on Android.
 Future<String?> pickAudioMethod(BuildContext context, ClientService client) {
-  String status(AudioChoice c) =>
-      AudioChoice.status(c.value, client.audioShizuku, client.audioRoot);
-  bool usable(AudioChoice c) =>
-      AudioChoice.usable(c.value, client.audioShizuku, client.audioRoot);
+  String status(AudioChoice c) => AudioChoice.status(
+    c.value,
+    client.audioShizuku,
+    client.audioRoot,
+    client.board,
+  );
+  bool usable(AudioChoice c) => AudioChoice.usable(
+    c.value,
+    client.audioShizuku,
+    client.audioRoot,
+    client.board,
+  );
 
   if (useNativeGlass) {
     return showCupertinoModalPopup<String>(

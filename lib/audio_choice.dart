@@ -1,5 +1,32 @@
 import 'package:material_ui/material_ui.dart';
 
+/// What the SIM phone knows about the ESP32 board.
+class BoardState {
+  const BoardState({
+    this.found = false,
+    this.bluetooth = '',
+    this.wifi = '',
+    this.firmware = '',
+  });
+
+  factory BoardState.fromJson(Object? json) {
+    final m = json is Map ? json : const {};
+    return BoardState(
+      found: m['found'] == true,
+      bluetooth: '${m['bluetooth'] ?? ''}',
+      wifi: '${m['wifi'] ?? ''}',
+      firmware: '${m['firmware'] ?? ''}',
+    );
+  }
+
+  final bool found;
+
+  /// connected, known or unpaired.
+  final String bluetooth;
+  final String wifi;
+  final String firmware;
+}
+
 /// One choice of how call audio reaches the other phone.
 ///
 /// The value 'shizuku' is shown as the basic option without naming the
@@ -38,7 +65,9 @@ class AudioChoice {
       Icons.memory_outlined,
       'قطعة صغيرة بتتوصل بتليفون الخط كأنها سماعة بلوتوث، فصوت المكالمة كله '
           'بيعدّي عليها في الاتجاهين: صوت اللي بيكلمك وصوتك إنت، بجودة المكالمة '
-          'العادية ومن غير أي صلاحيات.\n\nقريبًا.',
+          'العادية، وتليفون الخط بيفضل ساكت خالص.\n\n'
+          'البوردة لازم تكون على واي فاي يوصلها بتليفون الخط (الـhotspot بتاعه '
+          'أو واي فاي البيت)، ومربوطة بيه بالبلوتوث. الإعداد من "إعداد البوردة".',
     ),
     AudioChoice(
       'none',
@@ -50,25 +79,39 @@ class AudioChoice {
   ];
 
   /// A one-line state under the choice, given the SIM phone's state.
-  static String status(String value, String service, bool root) =>
-      switch (value) {
-        'shizuku' => switch (service) {
-          'ready' => 'جاهز',
-          'no_permission' => 'محتاج تسمح لـ Trrn',
-          'not_running' => 'خدمة الصوت مش شغالة على تليفون الخط',
-          'too_old' => 'خدمة الصوت محتاجة تحديث',
-          _ => 'خدمة الصوت مش متسطّبة على تليفون الخط',
-        },
-        'root' => root ? 'متاح' : 'مفيش روت على التليفون ده',
-        'board' => 'قريبًا',
-        _ => 'الصوت على تليفون الخط',
-      };
+  static String status(
+    String value,
+    String service,
+    bool root, [
+    BoardState board = const BoardState(),
+  ]) => switch (value) {
+    'shizuku' => switch (service) {
+      'ready' => 'جاهز',
+      'no_permission' => 'محتاج تسمح لـ Trrn',
+      'not_running' => 'خدمة الصوت مش شغالة على تليفون الخط',
+      'too_old' => 'خدمة الصوت محتاجة تحديث',
+      _ => 'خدمة الصوت مش متسطّبة على تليفون الخط',
+    },
+    'root' => root ? 'متاح' : 'مفيش روت على التليفون ده',
+    'board' =>
+      !board.found
+          ? 'مش لاقي البوردة على الشبكة'
+          : board.bluetooth == 'connected'
+          ? 'جاهزة · الصوت في الاتجاهين'
+          : 'لقيتها على الواي فاي، بس مش مربوطة بالبلوتوث',
+    _ => 'الصوت على تليفون الخط',
+  };
 
-  static bool usable(String value, String service, bool root) =>
-      switch (value) {
-        'none' => true,
-        'shizuku' => service == 'ready' || service == 'no_permission',
-        'root' => root,
-        _ => false,
-      };
+  static bool usable(
+    String value,
+    String service,
+    bool root, [
+    BoardState board = const BoardState(),
+  ]) => switch (value) {
+    'none' => true,
+    'shizuku' => service == 'ready' || service == 'no_permission',
+    'root' => root,
+    'board' => board.found,
+    _ => false,
+  };
 }
