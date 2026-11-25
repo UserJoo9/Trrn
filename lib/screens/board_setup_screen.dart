@@ -149,6 +149,44 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                         'لو ما قدرتش تدخل عليها خلال 30 ثانية بترجع لـ Trrn.',
                         style: theme.textTheme.bodyMedium,
                       ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'الأحسن تكون شبكة البيت نفسها اللي التليفونين عليها، مش الـhotspot. '
+                        'البوردة بتشوف شبكات 2.4 جيجا بس.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          onPressed: board.found && !board.scanning
+                              ? board.scan
+                              : null,
+                          icon: board.scanning
+                              ? const SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.wifi_find),
+                          label: const Text('الشبكات اللي البوردة شايفاها'),
+                        ),
+                      ),
+                      for (final n in board.networks)
+                        ListTile(
+                          dense: true,
+                          leading: Icon(
+                            n.rssi > -60
+                                ? Icons.network_wifi
+                                : n.rssi > -75
+                                ? Icons.network_wifi_2_bar
+                                : Icons.network_wifi_1_bar,
+                          ),
+                          title: Text(n.ssid),
+                          subtitle: Text('قناة ${n.channel} · ${n.rssi} dBm'),
+                          onTap: () => setState(() => _ssid.text = n.ssid),
+                        ),
                       const SizedBox(height: 16),
                       TextField(
                         controller: _ssid,

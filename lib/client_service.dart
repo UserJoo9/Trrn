@@ -15,6 +15,7 @@ import 'messages.dart';
 import 'recents.dart';
 import 'sims.dart';
 import 'voice.dart';
+import 'voice_udp.dart';
 
 enum LinkState { idle, searching, connecting, connected, wrongPin }
 
@@ -114,6 +115,16 @@ class ClientService extends ChangeNotifier {
           connecting) {
         return;
       }
+      if (_voiceUdpUp) {
+        _voiceSock!.send(
+          _voiceCipher!.seal(2, _upSeq++, frame),
+          _voiceHost!,
+          _voicePort,
+        );
+        _udpUp.sent++;
+        return;
+      }
+      _wsUp++;
       final out = Uint8List(frame.length + 1)
         ..[0] = TrrnProtocol.audioUplink
         ..setRange(1, frame.length + 1, frame);
@@ -275,6 +286,7 @@ class ClientService extends ChangeNotifier {
   void _onFrame(Object? frame) {
     if (frame is List<int>) {
       if (frame.isNotEmpty && frame[0] == TrrnProtocol.audioDownlink) {
+        _wsDown++;
         _voice.play(Uint8List.sublistView(Uint8List.fromList(frame), 1));
       }
       return;
@@ -305,6 +317,7 @@ class ClientService extends ChangeNotifier {
         audioRoot = msg['root'] == true;
         audioStreaming = msg['streaming'] == true;
         audioUplink = msg['uplink'] == true;
+        _voicePort = (msg['udp'] as num?)?.toInt() ?? TrrnProtocol.voicePort;
         board = BoardState.fromJson(msg['board']);
         _syncVoice();
       case TrrnProtocol.sims:
@@ -391,9 +404,90 @@ class ClientService extends ChangeNotifier {
     _syncVoice();
   }
 
+  // ---- call audio over UDP (voice_udp.dart), WebSocket as fallback ----
+
+  RawDatagramSocket? _voiceSock;
+  VoiceCipher? _voiceCipher;
+  InternetAddress? _voiceHost;
+  int _voicePort = TrrnProtocol.voicePort;
+  DateTime? _voiceReply;
+  Timer? _voiceHello;
+  int _upSeq = 0;
+  int _helloSeq = 0;
+  int _wsUp = 0;
+  int _wsDown = 0;
+  final _udpUp = VoiceCounters('udp mic to SIM phone');
+  final _udpDown = VoiceCounters('udp voice from SIM phone');
+
+  bool get _voiceUdpUp =>
+      _voiceSock != null &&
+      _voiceReply != null &&
+      DateTime.now().difference(_voiceReply!).inSeconds < 3;
+
+  Future<void> _startVoiceUdp() async {
+    if (_voiceHello != null || _address == null || _pin == null) return;
+    final host = _address!.split(':').first;
+    try {
+      _voiceHost = (await InternetAddress.lookup(host)).first;
+      final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      markVoice(sock);
+      _voiceSock = sock;
+      _voiceCipher = VoiceCipher(_pin!);
+      sock.listen((e) {
+        if (e != RawSocketEvent.read) return;
+        Datagram? d;
+        while ((d = sock.receive()) != null) {
+          _onVoicePacket(d!);
+        }
+      });
+    } catch (e) {
+      debugPrint('[TrrnVoiceUdp] $e');
+      return;
+    }
+    var tick = 0;
+    _voiceHello = Timer.periodic(const Duration(seconds: 1), (_) {
+      // Hello keeps the SIM phone sending here (and Wi-Fi awake).
+      _voiceSock?.send(
+        _voiceCipher!.seal(3, _helloSeq++, Uint8List(0)),
+        _voiceHost!,
+        _voicePort,
+      );
+      if (++tick % 5 == 0) {
+        debugPrint(
+          '[TrrnVoiceUdp] 5s: ${_udpDown.take()}; ${_udpUp.take()}; '
+          'websocket voice in $_wsDown, mic out $_wsUp; '
+          'udp ${_voiceUdpUp ? 'up' : 'down'}',
+        );
+        _wsUp = _wsDown = 0;
+      }
+    });
+  }
+
+  void _stopVoiceUdp() {
+    _voiceHello?.cancel();
+    _voiceHello = null;
+    _voiceSock?.close();
+    _voiceSock = null;
+    _voiceReply = null;
+    _udpDown.reset();
+  }
+
+  void _onVoicePacket(Datagram d) {
+    final opened = _voiceCipher?.open(d.data);
+    if (opened == null) return;
+    final (direction, seq, payload) = opened;
+    _voiceReply = DateTime.now();
+    if (direction == 1 && _udpDown.arrived(seq)) _voice.play(payload);
+  }
+
   /// Runs this phone's speaker and microphone while the SIM phone streams
   /// an active call's audio.
   void _syncVoice() {
+    if (audioStreaming && call != CallState.idle) {
+      _startVoiceUdp();
+    } else {
+      _stopVoiceUdp();
+    }
     if (audioStreaming && call == CallState.active) {
       _voice.start(mic: audioUplink);
     } else {

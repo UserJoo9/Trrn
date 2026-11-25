@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'voice_udp.dart';
+
 /// How the SIM phone talks to the board. UDP over Wi-Fi today; a USB serial
 /// transport (usb-serial-for-android) can implement the same interface for
 /// setup over a cable (WIFI / REBOOT commands, later flashing).
@@ -46,6 +48,17 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   /// 0 without a call audio link, else 8000 or 16000.
   int audioRate = 0;
 
+  /// Networks the board can see (2.4 GHz only), from SCAN.
+  List<({String ssid, int rssi, int channel})> networks = [];
+  bool scanning = false;
+
+  /// Asks the board which Wi-Fi networks it can join.
+  void scan() {
+    scanning = true;
+    notifyListeners();
+    command('SCAN');
+  }
+
   /// The last text reply to a command ("OK", "ERR ...").
   String lastReply = '';
 
@@ -74,6 +87,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         if (d != null) _onBeacon(d);
       });
       _sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      markVoice(_sock!);
       _sock!.listen((e) {
         if (e != RawSocketEvent.read) return;
         Datagram? d;
@@ -178,6 +192,17 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         audioRate = (e['rate'] as num?)?.toInt() ?? 0;
       case 'reply':
         lastReply = '${e['text'] ?? ''}';
+      case 'scan':
+        scanning = false;
+        networks = [
+          for (final n in (e['list'] as List?) ?? const [])
+            if (n is Map && '${n['ssid'] ?? ''}'.isNotEmpty)
+              (
+                ssid: '${n['ssid']}',
+                rssi: (n['rssi'] as num?)?.toInt() ?? 0,
+                channel: (n['ch'] as num?)?.toInt() ?? 0,
+              ),
+        ];
       case 'stats':
         // The board's own counters, every 2 s during a call.
         debugPrint('[TrrnBoard] board ${jsonEncode(e)}');
@@ -260,7 +285,8 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   }
 
   bool get _boardHasSeq => _firmwareAtLeast(1, 2);
-  bool get _boardHasRed => _firmwareAtLeast(1, 4);
+  // 1.4 only: from 1.5 the board turns redundancy off (it costs Wi-Fi airtime).
+  bool get _boardHasRed => firmware.startsWith('1.4.');
   Uint8List? _prevTx;
   int _rxFixed = 0;
 
@@ -335,6 +361,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     final old = _sock;
     try {
       final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      markVoice(sock);
       sock.listen((e) {
         if (e != RawSocketEvent.read) return;
         Datagram? d;

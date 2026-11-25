@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_choice.dart';
 import 'board_link.dart';
+import 'voice_udp.dart';
 import 'protocol.dart';
 import 'sims.dart';
 
@@ -161,6 +162,7 @@ class HostService extends ChangeNotifier {
         shared: true,
       );
       _server!.listen(_onRequest);
+      await _startVoiceUdp();
 
       _broadcast = BonsoirBroadcast(
         service: BonsoirService(
@@ -272,6 +274,8 @@ class HostService extends ChangeNotifier {
 
   Future<void> resetPin() async {
     pin = _newPin();
+    _voiceCipher = null;
+    _voiceAddress = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('host_pin', pin);
     if (running) await _startBle();
@@ -820,6 +824,7 @@ class HostService extends ChangeNotifier {
       _log('الصوت: شغال (البوردة)');
       // This phone's screen goes dark ("the call is on your other phone").
       _callScreen(true);
+      _callNetLock(true);
       notifyListeners();
       for (final ws in _clients.toList()) {
         _sendAudio(ws);
@@ -855,6 +860,7 @@ class HostService extends ChangeNotifier {
     audioStreaming = false;
     if (audioMethod == 'board') {
       _callScreen(false);
+      _callNetLock(false);
       notifyListeners();
       for (final ws in _clients.toList()) {
         _sendAudio(ws);
@@ -872,6 +878,14 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  Future<void> _callNetLock(bool on) async {
+    try {
+      await _methods.invokeMethod('callNetLock', {'on': on});
+    } on PlatformException {
+      // Best effort.
+    }
+  }
+
   Future<void> _callScreen(bool show) async {
     try {
       await _audio.invokeMethod('callScreen', {
@@ -883,8 +897,96 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  // ---- call audio with the other phone over UDP (see voice_udp.dart) ----
+
+  RawDatagramSocket? _voiceSock;
+  VoiceCipher? _voiceCipher;
+  InternetAddress? _voiceAddress;
+  int _voicePort = 0;
+  DateTime? _voiceHeard;
+  int _downSeq = 0;
+  final _udpUp = VoiceCounters('udp mic from phone');
+  final _udpDown = VoiceCounters('udp voice to phone');
+  int _wsDown = 0;
+  Timer? _voiceStatsTimer;
+
+  VoiceCipher get _cipher => _voiceCipher ??= VoiceCipher(pin);
+
+  /// The other phone said hello over UDP in the last 3 s.
+  bool get _voiceUdpUp =>
+      _voiceAddress != null &&
+      _voiceHeard != null &&
+      DateTime.now().difference(_voiceHeard!).inSeconds < 3;
+
+  Future<void> _startVoiceUdp() async {
+    try {
+      final sock = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        TrrnProtocol.voicePort,
+      );
+      markVoice(sock);
+      _voiceSock = sock;
+      sock.listen((e) {
+        if (e != RawSocketEvent.read) return;
+        Datagram? d;
+        while ((d = sock.receive()) != null) {
+          _onVoicePacket(d!);
+        }
+      });
+    } on SocketException catch (e) {
+      _log('صوت UDP: $e');
+    }
+  }
+
+  void _onVoicePacket(Datagram d) {
+    final opened = _cipher.open(d.data);
+    if (opened == null) return;
+    final (direction, seq, payload) = opened;
+    if (direction == 3) {
+      // Hello: this is where the other phone listens. Answer, so it knows
+      // UDP gets through.
+      _voiceAddress = d.address;
+      _voicePort = d.port;
+      _voiceHeard = DateTime.now();
+      _voiceSock?.send(_cipher.seal(4, seq, Uint8List(0)), d.address, d.port);
+    } else if (direction == 2) {
+      _voiceHeard = DateTime.now();
+      if (audioMethod == 'board' && audioStreaming && _udpUp.arrived(seq)) {
+        board.sendAudio(payload);
+      }
+    }
+  }
+
+  void _logVoiceStats() {
+    if (!audioStreaming) {
+      _voiceStatsTimer?.cancel();
+      _voiceStatsTimer = null;
+      _udpUp.reset();
+      return;
+    }
+    debugPrint(
+      '[TrrnVoiceUdp] 5s: ${_udpUp.take()}; ${_udpDown.take()}; '
+      'websocket voice to phone $_wsDown; udp ${_voiceUdpUp ? 'up' : 'down'}',
+    );
+    _wsDown = 0;
+  }
+
   void _onAudioFrame(Object? frame) {
     if (frame is! Uint8List || _clients.isEmpty) return;
+    _voiceStatsTimer ??= Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _logVoiceStats(),
+    );
+    if (_voiceUdpUp && _voiceSock != null) {
+      _voiceSock!.send(
+        _cipher.seal(1, _downSeq++, frame),
+        _voiceAddress!,
+        _voicePort,
+      );
+      _udpDown.sent++;
+      return;
+    }
+    _wsDown++;
     final out = Uint8List(frame.length + 1)
       ..[0] = TrrnProtocol.audioDownlink
       ..setRange(1, frame.length + 1, frame);
@@ -902,6 +1004,8 @@ class HostService extends ChangeNotifier {
         'streaming': audioStreaming,
         // Only the board can carry the other phone's voice into the call.
         'uplink': audioMethod == 'board' && audioStreaming,
+        // Call audio can also go over UDP on this port (voice_udp.dart).
+        'udp': TrrnProtocol.voicePort,
         'board': {
           'found': board.found,
           'bluetooth': board.bluetooth,

@@ -4,6 +4,9 @@ import 'dart:convert';
 /// the user carries). One JSON object per WebSocket text frame, keyed by `t`.
 class TrrnProtocol {
   static const int port = 47800;
+
+  /// UDP port for call audio (voice_udp.dart).
+  static const int voicePort = 47804;
   static const String serviceType = '_trrn._tcp';
   static const int version = 1;
 

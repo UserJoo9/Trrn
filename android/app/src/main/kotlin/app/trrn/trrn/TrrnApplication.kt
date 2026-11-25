@@ -176,6 +176,10 @@ class TrrnApplication : Application() {
                         result.success(true)
                     }
                     "wifiName" -> result.success(wifiName())
+                    "callNetLock" -> {
+                        callNetLock(call.argument<Boolean>("on") ?: false)
+                        result.success(null)
+                    }
                     "answer" -> result.success(TrrnInCallService.instance?.answer() ?: answer())
                     "hangUp" -> result.success(TrrnInCallService.instance?.end() ?: hangUp())
                     "dtmf" -> result.success(
@@ -887,5 +891,35 @@ class TrrnApplication : Application() {
     private fun batteryLevel(): Int {
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }
+
+    private var callWifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var callWakeLock: PowerManager.WakeLock? = null
+
+    /**
+     * During a call carried over Wi-Fi: keeps Wi-Fi out of power save (low
+     * latency mode on Android 10+) and the CPU awake, so call audio is not
+     * held back in bursts.
+     */
+    @Suppress("DEPRECATION")
+    private fun callNetLock(on: Boolean) {
+        if (on) {
+            if (callWifiLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                else android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                callWifiLock = wifi.createWifiLock(mode, "trrn:call").apply { setReferenceCounted(false); acquire() }
+            }
+            if (callWakeLock == null) {
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                callWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "trrn:call")
+                    .apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
+            }
+        } else {
+            callWifiLock?.let { if (it.isHeld) it.release() }
+            callWifiLock = null
+            callWakeLock?.let { if (it.isHeld) it.release() }
+            callWakeLock = null
+        }
     }
 }
