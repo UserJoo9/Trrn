@@ -171,11 +171,11 @@ class BoardUpdater extends ChangeNotifier {
         StreamController<Map<String, Object?>>();
     board.onOta = (e) => events?.add(e);
     final queue = StreamIterator(events.stream);
-    Future<Map<String, Object?>?> next() async {
+    Future<Map<String, Object?>?> next([
+      Duration wait = const Duration(seconds: 5),
+    ]) async {
       try {
-        return await queue.moveNext().timeout(const Duration(seconds: 4))
-            ? queue.current
-            : null;
+        return await queue.moveNext().timeout(wait) ? queue.current : null;
       } on TimeoutException {
         return null;
       }
@@ -187,7 +187,10 @@ class BoardUpdater extends ChangeNotifier {
       board.sendPacket(
         Uint8List.fromList([0x55, 0x42, ...u32(image.length), ...digest]),
       );
-      var e = await next();
+      // The board erases the whole update slot first (several seconds on
+      // firmware 1.9.0), so wait long enough for "ready".
+      var e = await next(const Duration(seconds: 40));
+      debugPrint('[TrrnUpdate] cable: begin -> ${e?['state']} ${e?['detail'] ?? ''}');
       if (e?['state'] != 'ready') {
         _set('failed', _why(e == null ? null : 'ERR ${e['detail']}'));
         return false;
@@ -219,13 +222,16 @@ class BoardUpdater extends ChangeNotifier {
             'ببعت النسخة $bundledVersion للبوردة بالكابل...',
             off / image.length,
           );
-        } else if (++tries > 5) {
+        } else if (++tries > 8) {
+          debugPrint('[TrrnUpdate] cable: no answer at $off');
           _set('failed', _why(null));
           return false;
         }
       }
       board.sendPacket(Uint8List.fromList([0x55, 0x46]));
-      e = await next();
+      // The board checks the whole image before switching to it.
+      e = await next(const Duration(seconds: 30));
+      debugPrint('[TrrnUpdate] cable: finish -> ${e?['state']} ${e?['detail'] ?? ''}');
       if (e?['state'] != 'ok') {
         _set('failed', _why(e == null ? null : 'ERR ${e['detail']}'));
         return false;
