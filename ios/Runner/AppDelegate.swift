@@ -616,7 +616,7 @@ final class VoiceEngine {
 /// Audio from the network waits here until it has the target delay, then
 /// plays at the hardware's pace. A gap is covered by repeating the last 20 ms
 /// more quietly each time, then silence; the target follows how bursty the
-/// network is (60-200 ms). 16 kHz mono PCM16 in, Float out.
+/// network is (60-280 ms). 16 kHz mono PCM16 in, Float out.
 final class JitterBuffer {
   private let lock = NSLock()
   private let rate = 16
@@ -656,16 +656,17 @@ final class JitterBuffer {
     lastArrival = now
     if now - windowStart > 2 {
       // Grow at once, shrink slowly.
-      let t = min(200, max(60, windowMaxGap + 20))
+      let t = min(280, max(60, windowMaxGap + 20))
       targetMs = t > targetMs ? t : (targetMs * 7 + t) / 8
       windowStart = now
       windowMaxGap = 0
     }
     let count = data.count / 2
-    // Too much delay built up: drop the oldest, back to the target.
-    let limit = (targetMs + 150) * rate
+    // Too much delay built up: drop just the oldest excess, so a burst after
+    // a long gap costs a short cut instead of a big jump.
+    let limit = min(ring.count, (targetMs + 250) * rate)
     if fill + count > limit {
-      let drop = min(fill, fill + count - targetMs * rate)
+      let drop = min(fill, fill + count - limit)
       head = (head + drop) % ring.count
       fill -= drop
       stats.droppedMs += drop / rate
