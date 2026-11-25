@@ -17,6 +17,7 @@
 #include "freertos/ringbuf.h"
 #include "esp_coexist.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -36,6 +37,10 @@ static volatile TickType_t s_last_heard;
  * sequence number so the app can count losses. */
 static RingbufHandle_t s_up_rb;
 static uint16_t s_tx_seq;
+/* Send each frame twice (this one and, in the next packet, again)? Off by
+ * default: it doubles Wi-Fi airtime, which the radio (shared with the
+ * Bluetooth call) cannot spare. "RED:1" turns it on. */
+static bool s_redundant;
 
 /* Counters for the stats event, reset every 2 s. */
 static struct {
@@ -94,7 +99,7 @@ static void sender_task(void *arg)
         vRingbufferReturnItem(s_up_rb, data);
         fill += got;
         if (fill == AUDIO_CHUNK) {
-            pkt[0] = TRRN_PKT_AUDIO_RED;
+            pkt[0] = s_redundant ? TRRN_PKT_AUDIO_RED : TRRN_PKT_AUDIO_SEQ;
             pkt[1] = s_tx_seq & 0xff;
             pkt[2] = s_tx_seq >> 8;
             s_tx_seq++;
@@ -104,7 +109,7 @@ static void sender_task(void *arg)
             memcpy(pkt + 3 + AUDIO_CHUNK, prev, AUDIO_CHUNK);
             memcpy(prev, pkt + 3, AUDIO_CHUNK);
             have_prev = true;
-            send_raw(pkt, sizeof(pkt));
+            send_raw(pkt, s_redundant ? sizeof(pkt) : 3 + AUDIO_CHUNK);
             s_ns.tx_pkts++;
             fill = 0;
         }
@@ -205,6 +210,9 @@ const char *net_tune(const char *cmd)
         err = set_ps(WIFI_PS_MIN_MODEM);
     } else if (strcmp(cmd, "PS:MAX") == 0) {
         err = set_ps(WIFI_PS_MAX_MODEM);
+    } else if (strcmp(cmd, "RED:1") == 0 || strcmp(cmd, "RED:0") == 0) {
+        s_redundant = cmd[4] == '1';
+        err = ESP_OK;
     } else if (strncmp(cmd, "COEX:", 5) == 0) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -220,7 +228,7 @@ const char *net_tune(const char *cmd)
 
 void net_send_event(const char *json)
 {
-    uint8_t buf[460];
+    uint8_t buf[1000];
     size_t len = strlen(json);
     if (len > sizeof(buf) - 1) {
         len = sizeof(buf) - 1;
@@ -297,8 +305,39 @@ void net_status_json(char *out, size_t size)
 {
     char bt[128];
     hfp_describe_state(bt, sizeof(bt));
-    snprintf(out, size, "{\"t\":\"status\",\"fw\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"fallback\":%d,%s}",
-             TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, bt);
+    wifi_ap_record_t ap = {0};
+    int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+    snprintf(out, size,
+             "{\"t\":\"status\",\"fw\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"fallback\":%d,\"rssi\":%d,"
+             "\"up\":%lld,\"reset\":%d,%s}",
+             TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, rssi, esp_timer_get_time() / 1000000,
+             (int)esp_reset_reason(), bt);
+}
+
+void net_scan_json(char *out, size_t size)
+{
+    wifi_scan_config_t cfg = {.show_hidden = false};
+    size_t n = snprintf(out, size, "{\"t\":\"scan\",\"list\":[");
+    if (esp_wifi_scan_start(&cfg, true) == ESP_OK) {
+        uint16_t count = 12;
+        wifi_ap_record_t recs[12];
+        esp_wifi_scan_get_ap_records(&count, recs);
+        for (int i = 0; i < count && n + 80 < size; i++) {
+            char ssid[33] = "";
+            /* JSON-safe: drop quotes and backslashes. */
+            int k = 0;
+            for (int j = 0; recs[i].ssid[j] && j < 32; j++) {
+                char c = (char)recs[i].ssid[j];
+                if (c != '"' && c != '\\' && (unsigned char)c >= 0x20) {
+                    ssid[k++] = c;
+                }
+            }
+            ssid[k] = '\0';
+            n += snprintf(out + n, size - n, "%s{\"ssid\":\"%s\",\"rssi\":%d,\"ch\":%d}", i ? "," : "", ssid,
+                          recs[i].rssi, recs[i].primary);
+        }
+    }
+    snprintf(out + n, size - n, "]}");
 }
 
 static void udp_task(void *arg)
@@ -328,7 +367,7 @@ static void udp_task(void *arg)
             s_has_peer = true;
             s_last_heard = xTaskGetTickCount();
             if (first) {
-                char json[240];
+                char json[400];
                 net_status_json(json, sizeof(json));
                 net_send_event(json);
             }
@@ -373,12 +412,12 @@ static void udp_task(void *arg)
             /* Commands may come before any hello (e.g. Wi-Fi setup): reply to the sender. */
             s_peer_addr = from;
             s_has_peer = true;
-            char reply[240];
+            char reply[900];
             bridge_command((const char *)buf + 1, reply, sizeof(reply));
             if (reply[0] == '{') {
                 net_send_event(reply);
             } else {
-                char json[320];
+                char json[980];
                 snprintf(json, sizeof(json), "{\"t\":\"reply\",\"text\":\"%s\"}", reply);
                 net_send_event(json);
             }
@@ -462,7 +501,7 @@ void net_start(void)
     ESP_LOGI(TRRN_TAG, "Wi-Fi power save %d: %s", ps, esp_err_to_name(esp_wifi_set_ps(ps)));
 
     s_up_rb = xRingbufferCreate(4096, RINGBUF_TYPE_BYTEBUF);
-    xTaskCreatePinnedToCore(udp_task, "trrn_udp", 4096, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(udp_task, "trrn_udp", 7168, NULL, 10, NULL, 1);
     xTaskCreatePinnedToCore(sender_task, "trrn_send", 3072, NULL, 11, NULL, 1);
     xTaskCreatePinnedToCore(beacon_task, "trrn_beacon", 3072, NULL, 3, NULL, 1);
 }

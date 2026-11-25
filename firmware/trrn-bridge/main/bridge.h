@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.4.0"
+#define TRRN_FW_VERSION "1.5.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -61,3 +61,5 @@ void net_clear_wifi(void);
 void net_reset_stats(void);
 int net_stats_json(char *out, size_t size);
 const char *net_tune(const char *cmd);
+/* SCAN: nearby networks as JSON {"t":"scan","list":[{"ssid","rssi","ch"}]}. */
+void net_scan_json(char *out, size_t size);
