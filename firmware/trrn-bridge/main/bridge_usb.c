@@ -34,8 +34,15 @@ static volatile TickType_t s_last_frame;
 static volatile bool s_active;
 static bool s_hello_seen;
 static bool s_wifi_off;
+static volatile bool s_want_wifi_off;
+static volatile TickType_t s_audio_closed_at;
 /* Frames that arrived broken (bad CRC or length): bytes lost on the way in. */
 static volatile uint32_t s_bad;
+
+bool usb_wifi_stopped(void)
+{
+    return s_wifi_off;
+}
 
 uint32_t usb_take_bad(void)
 {
@@ -99,15 +106,27 @@ static void set_active(bool on)
     }
 }
 
-/* Called when call audio starts and stops: over the cable, Wi-Fi is off
- * during the call so the radio is Bluetooth's alone. */
+/* Called when call audio starts and stops (from BTC_TASK): never block
+ * Bluedroid on esp_wifi_stop/start; usb_task performs the switch. */
 void usb_call_audio(bool open)
 {
-    if (open && s_active && !s_wifi_off) {
+    s_want_wifi_off = open;
+    if (!open) {
+        s_audio_closed_at = xTaskGetTickCount();
+    }
+}
+
+static void sync_wifi_state(void)
+{
+    if (s_want_wifi_off && s_active && !s_wifi_off) {
         s_wifi_off = esp_wifi_stop() == ESP_OK;
-    } else if (!open && s_wifi_off) {
-        s_wifi_off = false;
-        esp_wifi_start();
+    } else if (!s_want_wifi_off && s_wifi_off) {
+        /* While on the cable, wait 15 s before bringing Wi-Fi back so a brief
+         * SCO/HFP glitch does not cause a Wi-Fi startup current spike. */
+        if (!s_active || xTaskGetTickCount() - s_audio_closed_at > pdMS_TO_TICKS(15000)) {
+            s_wifi_off = false;
+            esp_wifi_start();
+        }
     }
 }
 
@@ -137,10 +156,11 @@ static void usb_task(void *arg)
     size_t want = 0, got = 0;
     uint8_t chunk[256];
     while (true) {
-        int n = uart_read_bytes(USB_UART, chunk, sizeof(chunk), pdMS_TO_TICKS(500));
-        if (s_active && xTaskGetTickCount() - s_last_frame > pdMS_TO_TICKS(6000)) {
+        int n = uart_read_bytes(USB_UART, chunk, sizeof(chunk), pdMS_TO_TICKS(250));
+        if (s_active && xTaskGetTickCount() - s_last_frame > pdMS_TO_TICKS(12000)) {
             set_active(false);
         }
+        sync_wifi_state();
         for (int i = 0; i < n; i++) {
             uint8_t c = chunk[i];
             switch (st) {

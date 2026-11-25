@@ -26,6 +26,7 @@
 static esp_bd_addr_t s_peer;
 static bool s_peer_known;
 static bool s_slc_connected;
+static volatile TickType_t s_reconnect_at;
 static int s_audio_rate; /* 0 when no audio link, else 8000 or 16000 */
 static int s_call_setup; /* esp_hf_client_callsetup_t */
 static int s_call_active;
@@ -336,14 +337,26 @@ void hfp_dial(const char *number)
 static void hf_client_cb(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_t *param)
 {
     switch (event) {
-    case ESP_HF_CLIENT_CONNECTION_STATE_EVT:
-        ESP_LOGI(TRRN_TAG, "HFP connection state %d", param->conn_stat.state);
+    case ESP_HF_CLIENT_CONNECTION_STATE_EVT: {
+        int st = param->conn_stat.state;
+        ESP_LOGI(TRRN_TAG, "HFP connection state %d", st);
         memcpy(s_peer, param->conn_stat.remote_bda, ESP_BD_ADDR_LEN);
         s_peer_known = true;
-        s_slc_connected = param->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
-        net_send_event(s_slc_connected ? "{\"t\":\"phone\",\"state\":\"connected\"}"
-                                       : "{\"t\":\"phone\",\"state\":\"disconnected\"}");
+        bool connected = st == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED;
+        s_slc_connected = connected;
+        if (connected) {
+            /* Stop inquiry scans while connected so BT radio stays dedicated to the link. */
+            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+        } else if (st == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED) {
+            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+            s_reconnect_at = xTaskGetTickCount() + pdMS_TO_TICKS(2000);
+        }
+        char json[96];
+        snprintf(json, sizeof(json), "{\"t\":\"phone\",\"state\":\"%s\",\"hfp_state\":%d}",
+                 connected ? "connected" : "disconnected", st);
+        net_send_event(json);
         break;
+    }
 
     case ESP_HF_CLIENT_AUDIO_STATE_EVT:
         ESP_LOGI(TRRN_TAG, "HFP audio state %d", param->audio_stat.state);
@@ -443,12 +456,16 @@ static void reconnect_last_phone(void)
 }
 
 /* Phones do not always reconnect to a hands-free device by themselves after
- * it restarts, so keep asking the last paired phone while disconnected. */
+ * it restarts or drops, so ask the last paired phone soon while disconnected. */
 static void reconnect_task(void *arg)
 {
+    TickType_t last_try = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(15000));
-        if (!s_slc_connected && esp_bt_gap_get_bond_device_num() > 0) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TickType_t now = xTaskGetTickCount();
+        if (!s_slc_connected && esp_bt_gap_get_bond_device_num() > 0 &&
+            now >= s_reconnect_at && now - last_try >= pdMS_TO_TICKS(5000)) {
+            last_try = now;
             ESP_LOGI(TRRN_TAG, "reconnecting to the paired phone");
             reconnect_last_phone();
         }

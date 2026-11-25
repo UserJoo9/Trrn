@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.9.2"
+#define TRRN_FW_VERSION "1.9.3"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -50,6 +50,7 @@ bool usb_active(void);
 bool usb_take_first_hello(void);
 void usb_send_packet(const uint8_t *data, size_t len);
 void usb_call_audio(bool open);
+bool usb_wifi_stopped(void);
 uint32_t usb_take_bad(void);
 
 /* bridge_net.c: one packet from the app (from = NULL for the cable). */

@@ -167,9 +167,12 @@ static int count_rx(const uint8_t *seq_bytes)
 int net_stats_json(char *out, size_t size)
 {
     wifi_ap_record_t ap = {0};
-    int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
-    wifi_ps_type_t ps = WIFI_PS_MIN_MODEM;
-    esp_wifi_get_ps(&ps);
+    int rssi = 0;
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    if (!usb_wifi_stopped()) {
+        rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+        esp_wifi_get_ps(&ps);
+    }
     int gap = s_ns.max_gap_ms;
     snprintf(out, size,
              "\"tx\":%" PRIu32 ",\"tx_fail\":%" PRIu32 ",\"tx_ovf\":%" PRIu32 ",\"rx\":%" PRIu32 ",\"rx_lost\":%" PRIu32
