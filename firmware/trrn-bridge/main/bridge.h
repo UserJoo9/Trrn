@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.3.1"
+#define TRRN_FW_VERSION "1.4.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -22,6 +22,9 @@
 #define TRRN_PKT_AUDIO 'A'   /* both ways: PCM 16-bit little-endian mono */
 /* both ways: 16-bit sequence number (little-endian), then PCM as for 'A'. */
 #define TRRN_PKT_AUDIO_SEQ 'S'
+/* both ways: sequence number, this 20 ms frame, then the previous one again,
+ * so a single lost packet is filled in from the next one. */
+#define TRRN_PKT_AUDIO_RED 'R'
 #define TRRN_PKT_COMMAND 'C' /* app -> bridge: text command */
 #define TRRN_PKT_EVENT 'E'   /* bridge -> app: JSON event */
 

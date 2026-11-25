@@ -40,7 +40,7 @@ static uint16_t s_tx_seq;
 /* Counters for the stats event, reset every 2 s. */
 static struct {
     uint32_t tx_pkts, tx_fail, tx_overflow;
-    uint32_t rx_pkts, rx_lost, rx_late;
+    uint32_t rx_pkts, rx_lost, rx_late, rx_recovered;
     int64_t last_rx_us;
     int max_gap_ms;
     int64_t jitter_us; /* mean deviation from 20 ms, x16 (RFC 3550 style) */
@@ -80,7 +80,9 @@ void net_send_audio(const uint8_t *pcm, size_t len)
 
 static void sender_task(void *arg)
 {
-    static uint8_t pkt[3 + AUDIO_CHUNK];
+    static uint8_t pkt[3 + 2 * AUDIO_CHUNK];
+    static uint8_t prev[AUDIO_CHUNK];
+    bool have_prev = false;
     size_t fill = 0;
     while (true) {
         size_t got = 0;
@@ -92,10 +94,16 @@ static void sender_task(void *arg)
         vRingbufferReturnItem(s_up_rb, data);
         fill += got;
         if (fill == AUDIO_CHUNK) {
-            pkt[0] = TRRN_PKT_AUDIO_SEQ;
+            pkt[0] = TRRN_PKT_AUDIO_RED;
             pkt[1] = s_tx_seq & 0xff;
             pkt[2] = s_tx_seq >> 8;
             s_tx_seq++;
+            if (!have_prev) {
+                memset(prev, 0, sizeof(prev));
+            }
+            memcpy(pkt + 3 + AUDIO_CHUNK, prev, AUDIO_CHUNK);
+            memcpy(prev, pkt + 3, AUDIO_CHUNK);
+            have_prev = true;
             send_raw(pkt, sizeof(pkt));
             s_ns.tx_pkts++;
             fill = 0;
@@ -103,7 +111,9 @@ static void sender_task(void *arg)
     }
 }
 
-static void count_rx(const uint8_t *seq_bytes)
+/* Returns how many packets were missing right before this one, or -1 for a
+ * late (out of order) packet. */
+static int count_rx(const uint8_t *seq_bytes)
 {
     int64_t now = esp_timer_get_time();
     s_ns.rx_pkts++;
@@ -123,16 +133,18 @@ static void count_rx(const uint8_t *seq_bytes)
         uint16_t seq = seq_bytes[0] | (seq_bytes[1] << 8);
         if (s_ns.seq_known) {
             int16_t diff = (int16_t)(seq - s_ns.next_seq);
-            if (diff > 0) {
-                s_ns.rx_lost += diff;
-            } else if (diff < 0) {
+            if (diff < 0) {
                 s_ns.rx_late++;
-                return;
+                return -1;
             }
+            s_ns.rx_lost += diff;
+            s_ns.next_seq = seq + 1;
+            return diff > 1000 ? 0 : diff;
         }
         s_ns.seq_known = true;
         s_ns.next_seq = seq + 1;
     }
+    return 0;
 }
 
 /* Network part of the stats as JSON members; returns the longest gap
@@ -146,10 +158,10 @@ int net_stats_json(char *out, size_t size)
     int gap = s_ns.max_gap_ms;
     snprintf(out, size,
              "\"tx\":%" PRIu32 ",\"tx_fail\":%" PRIu32 ",\"tx_ovf\":%" PRIu32 ",\"rx\":%" PRIu32 ",\"rx_lost\":%" PRIu32
-             ",\"rx_late\":%" PRIu32 ",\"rx_gap_ms\":%d,\"rx_jit_ms\":%d,\"rssi\":%d,\"ch\":%d,\"ps\":%d",
-             s_ns.tx_pkts, s_ns.tx_fail, s_ns.tx_overflow, s_ns.rx_pkts, s_ns.rx_lost, s_ns.rx_late, gap,
+             ",\"rx_late\":%" PRIu32 ",\"rx_fixed\":%" PRIu32 ",\"rx_gap_ms\":%d,\"rx_jit_ms\":%d,\"rssi\":%d,\"ch\":%d,\"ps\":%d",
+             s_ns.tx_pkts, s_ns.tx_fail, s_ns.tx_overflow, s_ns.rx_pkts, s_ns.rx_lost, s_ns.rx_late, s_ns.rx_recovered, gap,
              (int)(s_ns.jitter_us / 16 / 1000), rssi, ap.primary, (int)ps);
-    s_ns.tx_pkts = s_ns.tx_fail = s_ns.tx_overflow = s_ns.rx_pkts = s_ns.rx_lost = s_ns.rx_late = 0;
+    s_ns.tx_pkts = s_ns.tx_fail = s_ns.tx_overflow = s_ns.rx_pkts = s_ns.rx_lost = s_ns.rx_late = s_ns.rx_recovered = 0;
     s_ns.max_gap_ms = 0;
     return gap;
 }
@@ -300,7 +312,7 @@ static void udp_task(void *arg)
     bind(s_sock, (struct sockaddr *)&addr, sizeof(addr));
     ESP_LOGI(TRRN_TAG, "listening on UDP %d", TRRN_AUDIO_PORT);
 
-    static uint8_t buf[1 + 1024];
+    static uint8_t buf[1 + 1500];
     while (true) {
         struct sockaddr_in from;
         socklen_t from_len = sizeof(from);
@@ -332,12 +344,29 @@ static void udp_task(void *arg)
                 break;
             }
             s_last_heard = xTaskGetTickCount();
-            uint32_t late_before = s_ns.rx_late;
-            count_rx(buf + 1);
-            if (s_ns.rx_late == late_before) {
+            if (count_rx(buf + 1) >= 0) {
                 hfp_audio_from_peer(buf + 3, n - 3);
             }
             break;
+        case TRRN_PKT_AUDIO_RED: {
+            /* seq, this frame, the previous frame */
+            if (n < 3 || (n - 3) % 2) {
+                break;
+            }
+            s_last_heard = xTaskGetTickCount();
+            int half = (n - 3) / 2;
+            int missed = count_rx(buf + 1);
+            if (missed < 0) {
+                break;
+            }
+            if (missed == 1) {
+                /* The one lost packet's audio is in this one. */
+                hfp_audio_from_peer(buf + 3 + half, half);
+                s_ns.rx_recovered++;
+            }
+            hfp_audio_from_peer(buf + 3, half);
+            break;
+        }
         case TRRN_PKT_COMMAND: {
             s_last_heard = xTaskGetTickCount();
             buf[n] = '\0';

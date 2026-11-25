@@ -152,6 +152,12 @@ static uint32_t audio_to_phone(uint8_t *buf, uint32_t len)
         s_jb_head = (s_jb_head + len) % JB_BYTES;
         s_jb_fill -= len;
         real = true;
+        /* More delay than needed (after a burst): play slightly fast by
+         * skipping one sample per frame until back near the target. */
+        if (s_jb_fill > target + 60 * (size_t)bytes_per_ms() && s_jb_fill >= 2) {
+            s_jb_head = (s_jb_head + 2) % JB_BYTES;
+            s_jb_fill -= 2;
+        }
     } else if (s_jb_playing) {
         /* Ran dry: wait for the target delay again before playing. */
         s_jb_playing = false;
@@ -223,8 +229,8 @@ static void adapt_target(int max_gap_ms)
     if (t < 60) {
         t = 60;
     }
-    if (t > 240) {
-        t = 240;
+    if (t > 320) {
+        t = 320;
     }
     /* Grow at once, shrink slowly. */
     s_target_ms = t > s_target_ms ? t : (s_target_ms * 7 + t) / 8;
