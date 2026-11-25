@@ -75,7 +75,7 @@ bool hfp_connected(void)
  * the target delay; a missing frame is covered by repeating the last one,
  * fading, then silence. */
 
-#define JB_BYTES 12800 /* 400 ms at 16 kHz */
+#define JB_BYTES 19200 /* 600 ms at 16 kHz */
 
 static portMUX_TYPE s_jb_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t *s_jb;
@@ -192,11 +192,14 @@ void hfp_audio_from_peer(const uint8_t *pcm, size_t len)
         return;
     }
     portENTER_CRITICAL(&s_jb_lock);
-    /* Too much delay built up (a burst after a stall): drop the oldest. */
-    size_t limit = (size_t)(s_target_ms + 160) * bytes_per_ms();
-    if (s_jb_fill + len > limit || s_jb_fill + len > JB_BYTES) {
-        size_t keep = (size_t)s_target_ms * bytes_per_ms();
-        size_t drop = s_jb_fill + len > keep ? s_jb_fill + len - keep : 0;
+    /* Too much delay built up (a burst after a stall): drop just the oldest
+     * excess, so a long gap costs a short cut instead of a big jump. */
+    size_t limit = (size_t)(s_target_ms + 250) * bytes_per_ms();
+    if (limit > JB_BYTES) {
+        limit = JB_BYTES;
+    }
+    if (s_jb_fill + len > limit) {
+        size_t drop = s_jb_fill + len - limit;
         if (drop > s_jb_fill) {
             drop = s_jb_fill;
         }

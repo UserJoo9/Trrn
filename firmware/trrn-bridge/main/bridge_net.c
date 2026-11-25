@@ -156,15 +156,43 @@ int net_stats_json(char *out, size_t size)
 
 /* PS:NONE / PS:MIN / PS:MAX and COEX:BT / COEX:WIFI / COEX:BAL, to tune a
  * live call. */
+/* Wi-Fi power save. Off by default: with modem sleep the hotspot holds
+ * packets for the board until its next beacon, so audio from the app came in
+ * bursts 150-800 ms apart (ping from the SIM phone: avg 86 ms, max 312 ms;
+ * with it off: avg 12-16 ms, max 50-70 ms). "PS:MIN" brings it back; the
+ * choice is saved (NVS "trrn"/"ps"). */
+static wifi_ps_type_t saved_ps(void)
+{
+    uint8_t v = WIFI_PS_NONE;
+    nvs_handle_t h;
+    if (nvs_open("trrn", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "ps", &v);
+        nvs_close(h);
+    }
+    return v <= WIFI_PS_MAX_MODEM ? (wifi_ps_type_t)v : WIFI_PS_NONE;
+}
+
+static esp_err_t set_ps(wifi_ps_type_t ps)
+{
+    esp_err_t err = esp_wifi_set_ps(ps);
+    nvs_handle_t h;
+    if (err == ESP_OK && nvs_open("trrn", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "ps", (uint8_t)ps);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    return err;
+}
+
 const char *net_tune(const char *cmd)
 {
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (strcmp(cmd, "PS:NONE") == 0) {
-        err = esp_wifi_set_ps(WIFI_PS_NONE);
+        err = set_ps(WIFI_PS_NONE);
     } else if (strcmp(cmd, "PS:MIN") == 0) {
-        err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        err = set_ps(WIFI_PS_MIN_MODEM);
     } else if (strcmp(cmd, "PS:MAX") == 0) {
-        err = esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+        err = set_ps(WIFI_PS_MAX_MODEM);
     } else if (strncmp(cmd, "COEX:", 5) == 0) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -401,8 +429,8 @@ void net_start(void)
     }
     apply_wifi(ssid, pass);
     ESP_ERROR_CHECK(esp_wifi_start());
-    /* Modem sleep is required while Bluetooth runs alongside Wi-Fi. */
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    wifi_ps_type_t ps = saved_ps();
+    ESP_LOGI(TRRN_TAG, "Wi-Fi power save %d: %s", ps, esp_err_to_name(esp_wifi_set_ps(ps)));
 
     s_up_rb = xRingbufferCreate(4096, RINGBUF_TYPE_BYTEBUF);
     xTaskCreatePinnedToCore(udp_task, "trrn_udp", 4096, NULL, 10, NULL, 1);
