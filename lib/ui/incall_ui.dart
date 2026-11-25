@@ -34,7 +34,11 @@ class NativeInCall {
       'name': name == client.callNumber ? '' : name,
       'number': client.callNumber,
       'sim': badge.isEmpty ? '' : 'الخط $badge',
-      'status': client.call == CallState.ringing ? 'بيرن...' : 'بيتصل...',
+      'status': client.call == CallState.ringing
+          ? 'بيرن...'
+          : client.connecting
+          ? 'جاري الاتصال…'
+          : 'بيتصل...',
       'started': client.callStarted?.millisecondsSinceEpoch ?? 0,
       'controls': client.controlsAvailable,
       'muted': client.muted,

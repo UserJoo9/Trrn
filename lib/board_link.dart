@@ -127,17 +127,29 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     if (d.data.isEmpty) return;
     final type = d.data[0];
     final body = Uint8List.sublistView(d.data, 1);
-    if (type == 0x41 || type == 0x53) {
-      // 'A': call audio; 'S': the same after a 16-bit sequence number.
-      var pcm = body;
-      if (type == 0x53) {
-        if (body.length < 2) return;
-        if (!_countRx(body[0] | (body[1] << 8))) return;
-        pcm = Uint8List.sublistView(body, 2);
-      } else {
+    if (type == 0x41 || type == 0x53 || type == 0x52) {
+      // 'A': call audio; 'S': the same after a 16-bit sequence number;
+      // 'R': sequence number, this frame, then the previous frame again.
+      if (type == 0x41) {
         _countRx(null);
+        _deliver(body);
+        return;
       }
-      onAudio?.call(audioRate == 8000 ? _upsample(pcm) : pcm);
+      if (body.length < 2) return;
+      final missed = _countRx(body[0] | (body[1] << 8));
+      if (missed < 0) return;
+      final pcm = Uint8List.sublistView(body, 2);
+      if (type == 0x52 && pcm.length.isEven) {
+        final half = pcm.length ~/ 2;
+        if (missed == 1) {
+          // The one lost packet's audio came with this one.
+          _rxFixed++;
+          _deliver(Uint8List.sublistView(pcm, half));
+        }
+        _deliver(Uint8List.sublistView(pcm, 0, half));
+      } else {
+        _deliver(pcm);
+      }
     } else if (type == 0x45) {
       // 'E': event.
       _lastEvent = DateTime.now();
@@ -148,6 +160,9 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
       }
     }
   }
+
+  void _deliver(Uint8List pcm) =>
+      onAudio?.call(audioRate == 8000 ? _upsample(pcm) : pcm);
 
   void _onEvent(Map<String, Object?> e) {
     switch (e['t']) {
@@ -166,6 +181,20 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
       case 'stats':
         // The board's own counters, every 2 s during a call.
         debugPrint('[TrrnBoard] board ${jsonEncode(e)}');
+        // We are sending the microphone but none of it arrives: start the
+        // socket again (seen once on an incoming call).
+        final rx = (e['rx'] as num?)?.toInt() ?? -1;
+        if (rx == 0 && _txSinceStats > 40) {
+          _rxZeroStreak++;
+          if (_rxZeroStreak >= 2) {
+            debugPrint('[TrrnBoard] board gets none of our audio: new socket');
+            _rxZeroStreak = 0;
+            _rebind();
+          }
+        } else {
+          _rxZeroStreak = 0;
+        }
+        _txSinceStats = 0;
         return;
     }
     notifyListeners();
@@ -186,7 +215,25 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     }
     _lastTx = now;
     _txPkts++;
+    _txSinceStats++;
     final pcm = audioRate == 8000 ? _downsample(pcm16k) : pcm16k;
+    if (_boardHasRed) {
+      // Each packet also carries the previous frame, so the board can fill
+      // in a single lost packet.
+      final seq = _txSeq++ & 0xffff;
+      final prev = _prevTx ?? Uint8List(pcm.length);
+      _prevTx = Uint8List.fromList(pcm);
+      final out = Uint8List(3 + pcm.length + prev.length)
+        ..[0] = 0x52
+        ..[1] = seq & 0xff
+        ..[2] = seq >> 8
+        ..setRange(3, 3 + pcm.length, pcm);
+      if (prev.length == pcm.length) {
+        out.setRange(3 + pcm.length, out.length, prev);
+      }
+      _send(out);
+      return;
+    }
     if (!_boardHasSeq) {
       // Boards before 1.2.0 only know 'A' (no sequence number).
       _send(
@@ -206,11 +253,16 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     );
   }
 
-  bool get _boardHasSeq {
+  bool _firmwareAtLeast(int major, int minor) {
     final parts = firmware.split('.').map(int.tryParse).toList();
     if (parts.length < 2 || parts[0] == null || parts[1] == null) return false;
-    return parts[0]! > 1 || (parts[0] == 1 && parts[1]! >= 2);
+    return parts[0]! > major || (parts[0] == major && parts[1]! >= minor);
   }
+
+  bool get _boardHasSeq => _firmwareAtLeast(1, 2);
+  bool get _boardHasRed => _firmwareAtLeast(1, 4);
+  Uint8List? _prevTx;
+  int _rxFixed = 0;
 
   // ---- counters, logged every 5 s during a call ([TrrnBoard] in logcat) ----
 
@@ -221,8 +273,9 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   int? _nextSeq;
   Timer? _statsTimer;
 
-  /// Counts a packet from the board; false for a late (out of order) one.
-  bool _countRx(int? seq) {
+  /// Counts a packet from the board; returns how many packets were missing
+  /// just before it, or -1 for a late (out of order) one.
+  int _countRx(int? seq) {
     final now = _clock.elapsedMicroseconds;
     if (_lastRx != 0) {
       final gap = (now - _lastRx) ~/ 1000;
@@ -231,18 +284,20 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     _lastRx = now;
     _rxPkts++;
     _statsTimer ??= Timer.periodic(const Duration(seconds: 5), (_) => _logStats());
-    if (seq == null) return true;
+    if (seq == null) return 0;
     final expected = _nextSeq;
+    var missed = 0;
     if (expected != null) {
       final diff = ((seq - expected + 0x8000) & 0xffff) - 0x8000;
       if (diff < 0) {
         _rxLate++;
-        return false;
+        return -1;
       }
       _rxLost += diff;
+      missed = diff;
     }
     _nextSeq = (seq + 1) & 0xffff;
-    return true;
+    return missed;
   }
 
   void _logStats() {
@@ -251,8 +306,9 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         : (100 * _rxLost / (_rxPkts + _rxLost)).toStringAsFixed(1);
     debugPrint(
       '[TrrnBoard] 5s: from board $_rxPkts pkts, lost $_rxLost ($lossPct%), '
-      'late $_rxLate, max gap ${_rxMaxGap}ms; to board (mic) $_txPkts pkts, '
-      'max gap ${_txMaxGap}ms; rate $audioRate',
+      'filled in $_rxFixed, late $_rxLate, max gap ${_rxMaxGap}ms; to board (mic) $_txPkts pkts, '
+      'max gap ${_txMaxGap}ms, send failed $_txFail; rate $audioRate, '
+      'board ${address?.address}:$port',
     );
     if (_rxPkts == 0 && _txPkts == 0) {
       _statsTimer?.cancel();
@@ -261,12 +317,37 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
       _lastRx = _lastTx = 0;
     }
     _rxPkts = _rxLost = _rxLate = _rxMaxGap = _txPkts = _txMaxGap = 0;
+    _rxFixed = 0;
+    _txFail = 0;
   }
 
   void _send(Uint8List data) {
     final to = address;
     if (to == null || _sock == null) return;
-    _sock!.send(data, to, port);
+    if (_sock!.send(data, to, port) == 0) _txFail++;
+  }
+
+  int _txFail = 0;
+  int _txSinceStats = 0;
+  int _rxZeroStreak = 0;
+
+  Future<void> _rebind() async {
+    final old = _sock;
+    try {
+      final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock.listen((e) {
+        if (e != RawSocketEvent.read) return;
+        Datagram? d;
+        while ((d = sock.receive()) != null) {
+          _onPacket(d!);
+        }
+      });
+      _sock = sock;
+      old?.close();
+      _send(Uint8List.fromList([0x48]));
+    } on SocketException catch (e) {
+      debugPrint('board link: $e');
+    }
   }
 
   /// 8 kHz -> 16 kHz: each sample twice (good enough for telephone audio).

@@ -191,6 +191,7 @@ class TrrnApplication : Application() {
                                 "muted" to (it?.muted ?: false),
                                 "held" to (it?.held ?: false),
                                 "canHold" to (it?.canHold ?: false),
+                                "phase" to (it?.phase ?: ""),
                             )
                         }
                     )

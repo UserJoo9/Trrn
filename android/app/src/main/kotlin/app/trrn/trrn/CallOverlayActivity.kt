@@ -17,9 +17,10 @@ import android.widget.TextView
  * very dim screen over the lock screen saying where the call is, with the
  * contact and a timer, instead of the phone app's own call screen.
  *
- * Started through Shizuku/root (`am start`), because Android does not let an
- * app start an activity from the background; closed by CallAudioBridge when
- * the call ends, the link drops or Trrn stops.
+ * Started through Shizuku/root (`am start`) for those audio methods, or by
+ * Trrn itself for board calls (CallAudioBridge.callScreen, which needs
+ * "display over other apps" to open it from the background); closed by
+ * CallAudioBridge when the call ends, the link drops or Trrn stops.
  */
 class CallOverlayActivity : Activity() {
     companion object {

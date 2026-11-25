@@ -554,8 +554,37 @@ class HostService extends ChangeNotifier {
     if (out['state'] == 'ringing') _bleNotify('1|${out['number'] ?? ''}');
     if (out['state'] == 'idle') _bleNotify('3|');
     _log('مكالمة: ${out['state']} ${out['number']}');
-    _broadcastToClients(TrrnProtocol.encode(TrrnProtocol.call, out));
+    _broadcastCall(out);
     _syncAudio();
+  }
+
+  /// The Telecom phase of the current call (see TrrnInCallService.phase).
+  String _phase = '';
+
+  /// Sends the call state with Telecom's phase, so the other phone shows
+  /// "calling..." until the other side answers.
+  Future<void> _broadcastCall(Map<String, Object?> out) async {
+    if (out['state'] == 'active') {
+      // Telecom binds the in-call service a moment after off-hook: wait up
+      // to 1.5 s for it so the phase is known.
+      for (var i = 0; i < 7; i++) {
+        try {
+          final c = await _methods.invokeMapMethod<String, Object?>(
+            'callControls',
+          );
+          _phase = '${c?['phase'] ?? ''}';
+        } on PlatformException {
+          _phase = '';
+        }
+        if (_phase.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    } else {
+      _phase = '';
+    }
+    _broadcastToClients(
+      TrrnProtocol.encode(TrrnProtocol.call, {...out, 'phase': _phase}),
+    );
   }
 
   /// The SIM to use: the one the client picked, else the default setting
@@ -743,12 +772,28 @@ class HostService extends ChangeNotifier {
   Future<void> _sendControls() async {
     try {
       final c = await _methods.invokeMapMethod<String, Object?>('callControls');
+      // The other side answered (dialing -> active): tell the other phone.
+      final phase = '${c?['phase'] ?? ''}';
+      final call = _lastCall;
+      if (phase != _phase &&
+          call != null &&
+          call['state'] == 'active' &&
+          !_localCall &&
+          phase.isNotEmpty &&
+          phase != 'ending') {
+        _phase = phase;
+        _broadcastToClients(
+          TrrnProtocol.encode(TrrnProtocol.call, {...call, 'phase': phase}),
+        );
+      }
       _broadcastToClients(
         TrrnProtocol.encode(TrrnProtocol.controls, {
           'available': c?['bound'] == true,
           'muted': c?['muted'] == true,
           'held': c?['held'] == true,
           'canHold': c?['canHold'] == true,
+          // dialing / ringing / active / holding / ending ('' unknown).
+          'phase': '${c?['phase'] ?? ''}',
         }),
       );
     } on PlatformException {
@@ -773,6 +818,8 @@ class HostService extends ChangeNotifier {
       await _route(true);
       audioStreaming = true;
       _log('الصوت: شغال (البوردة)');
+      // This phone's screen goes dark ("the call is on your other phone").
+      _callScreen(true);
       notifyListeners();
       for (final ws in _clients.toList()) {
         _sendAudio(ws);
@@ -807,6 +854,7 @@ class HostService extends ChangeNotifier {
     if (!audioStreaming) return;
     audioStreaming = false;
     if (audioMethod == 'board') {
+      _callScreen(false);
       notifyListeners();
       for (final ws in _clients.toList()) {
         _sendAudio(ws);
@@ -821,6 +869,17 @@ class HostService extends ChangeNotifier {
     notifyListeners();
     for (final ws in _clients.toList()) {
       _sendAudio(ws);
+    }
+  }
+
+  Future<void> _callScreen(bool show) async {
+    try {
+      await _audio.invokeMethod('callScreen', {
+        'show': show,
+        'number': '${_lastCall?['number'] ?? ''}',
+      });
+    } on PlatformException {
+      // No dark screen; the call still works.
     }
   }
 

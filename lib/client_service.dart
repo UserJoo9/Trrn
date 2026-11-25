@@ -65,6 +65,10 @@ class ClientService extends ChangeNotifier {
   CallState call = CallState.idle;
   String callNumber = '';
   DateTime? callStarted;
+
+  /// The SIM phone's call is placed but not answered yet (Telecom
+  /// DIALING/CONNECTING): no timer, no microphone.
+  bool connecting = false;
   bool speakerOn = false;
   String? lastError;
   final MessagesBook messages = MessagesBook();
@@ -104,7 +108,12 @@ class ClientService extends ChangeNotifier {
 
   late final Voice _voice = Voice(
     onMic: (frame) {
-      if (!audioStreaming || !audioUplink || call != CallState.active) return;
+      if (!audioStreaming ||
+          !audioUplink ||
+          call != CallState.active ||
+          connecting) {
+        return;
+      }
       final out = Uint8List(frame.length + 1)
         ..[0] = TrrnProtocol.audioUplink
         ..setRange(1, frame.length + 1, frame);
@@ -305,7 +314,11 @@ class ClientService extends ChangeNotifier {
         simSettings = SimSettings.fromJson(msg['settings']);
       case TrrnProtocol.call:
         callSubId = (msg['subId'] as num?)?.toInt() ?? -1;
-        _applyCall(msg['state'], '${msg['number'] ?? ''}');
+        _applyCall(
+          msg['state'],
+          '${msg['number'] ?? ''}',
+          '${msg['phase'] ?? ''}',
+        );
       case TrrnProtocol.contacts:
         contacts.setHost((msg['list'] as List?) ?? const []);
       case TrrnProtocol.recents:
@@ -350,7 +363,7 @@ class ClientService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _applyCall(Object? s, String number) {
+  void _applyCall(Object? s, String number, [String phase = '']) {
     final before = call;
     if (number.isNotEmpty) callNumber = number;
     if (s == 'ringing') {
@@ -359,11 +372,18 @@ class ClientService extends ChangeNotifier {
         _callKit.incoming(callNumber, contacts.nameFor(callNumber));
       }
     } else if (s == 'active') {
-      if (call != CallState.active) callStarted = DateTime.now();
+      // Off-hook on the SIM phone; the timer starts when the other side
+      // answers (phase active), or at once when the phase is unknown.
+      connecting = phase == 'dialing';
       call = CallState.active;
-      if (before != CallState.active) _callKit.active();
+      if (connecting) callStarted = null;
+      if (!connecting && callStarted == null) {
+        callStarted = DateTime.now();
+        _callKit.active();
+      }
     } else {
       call = CallState.idle;
+      connecting = false;
       callStarted = null;
       speakerOn = false;
       if (before != CallState.idle) _callKit.ended();

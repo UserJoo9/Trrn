@@ -68,13 +68,30 @@ class TrrnInCallService : InCallService() {
     val canHold: Boolean
         get() = current?.details?.can(Call.Details.CAPABILITY_HOLD) == true
 
-    private var lastState: Triple<Boolean, Boolean, Boolean>? = null
+    /**
+     * Where the call is, from Telecom: dialing (until the other side answers),
+     * ringing (incoming), active, holding, ending, or "" without a call. The
+     * other phone starts its timer only at active.
+     */
+    @Suppress("DEPRECATION")
+    val phase: String
+        get() = when (current?.state) {
+            null -> ""
+            Call.STATE_NEW, Call.STATE_DIALING, Call.STATE_CONNECTING,
+            Call.STATE_SELECT_PHONE_ACCOUNT, Call.STATE_PULLING_CALL -> "dialing"
+            Call.STATE_RINGING -> "ringing"
+            Call.STATE_ACTIVE -> "active"
+            Call.STATE_HOLDING -> "holding"
+            else -> "ending"
+        }
+
+    private var lastState: List<Any>? = null
 
     private fun notifyState() {
-        val state = Triple(muted, held, canHold)
+        val state = listOf(muted, held, canHold, phase)
         if (state == lastState) return
         lastState = state
-        Log.i(TAG, "muted=$muted held=$held canHold=$canHold")
+        Log.i(TAG, "muted=$muted held=$held canHold=$canHold phase=$phase")
         onStateChanged?.invoke(muted, held)
     }
 

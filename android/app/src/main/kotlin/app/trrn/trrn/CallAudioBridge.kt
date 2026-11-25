@@ -2,11 +2,13 @@ package app.trrn.trrn
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -61,6 +63,10 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 )
                 "stop" -> {
                     stop()
+                    result.success(null)
+                }
+                "callScreen" -> {
+                    callScreen(call.argument<Boolean>("show") ?: false, call.argument<String>("number") ?: "")
                     result.success(null)
                 }
                 "enableCompanion" -> {
@@ -197,35 +203,80 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 }
                 done(ok)
             }
-            "shizuku" -> {
-                if (shizukuState() != "ready") return done(false)
-                val args = Shizuku.UserServiceArgs(ComponentName(context, CallAudioHelperService::class.java))
-                    .daemon(false)
-                    .processNameSuffix("audio")
-                    .debuggable(false)
-                    .version(1)
-                val connection = object : ServiceConnection {
-                    private var handled = false
-
-                    override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                        if (handled) return
-                        handled = true
-                        val ok = try {
-                            ICallAudioHelper.Stub.asInterface(binder).run(command) == 0
-                        } catch (e: Exception) {
-                            Log.w(TAG, "companion command failed: $e")
-                            false
-                        }
-                        Log.i(TAG, "registered as call companion: $ok")
-                        main.post { done(ok) }
-                    }
-
-                    override fun onServiceDisconnected(name: ComponentName?) {}
-                }
-                Shizuku.bindUserService(args, connection)
-            }
+            "shizuku" -> runShizuku(command, done)
             else -> done(false)
         }
+    }
+
+    /** Runs a shell command once through Shizuku; done(true) when it exited 0. */
+    private fun runShizuku(command: Array<String>, done: (Boolean) -> Unit) {
+        if (shizukuState() != "ready") return done(false)
+        val args = Shizuku.UserServiceArgs(ComponentName(context, CallAudioHelperService::class.java))
+            .daemon(false)
+            .processNameSuffix("audio")
+            .debuggable(false)
+            .version(1)
+        val connection = object : ServiceConnection {
+            private var handled = false
+
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (handled) return
+                handled = true
+                val ok = try {
+                    ICallAudioHelper.Stub.asInterface(binder).run(command) == 0
+                } catch (e: Exception) {
+                    Log.w(TAG, "shell command failed: $e")
+                    false
+                }
+                Log.i(TAG, "shell command ${command.last().take(60)}: $ok")
+                main.post { done(ok) }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {}
+        }
+        Shizuku.bindUserService(args, connection)
+    }
+
+    // MARK: dark call screen for board calls
+
+    @Volatile private var callScreenWanted = false
+
+    /**
+     * The dark "call is on your other phone" screen during a call carried by
+     * the board (no Shizuku audio helper then). Trrn opens it itself: from its
+     * in-call service, and with "display over other apps", which Android
+     * needs to let an app open a screen from the background; that is granted
+     * once through Shizuku when available (or by the user in settings).
+     */
+    private fun callScreen(show: Boolean, number: String) {
+        callScreenWanted = show
+        if (!show) {
+            CallOverlayActivity.close()
+            return
+        }
+        val started = System.currentTimeMillis()
+        val open = {
+            if (callScreenWanted) {
+                try {
+                    val from: Context = TrrnInCallService.instance ?: context
+                    from.startActivity(
+                        Intent(context, CallOverlayActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            .putExtra("number", number)
+                            .putExtra("started", started)
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "call screen failed: $e")
+                }
+            }
+        }
+        if (!Settings.canDrawOverlays(context) && shizukuState() == "ready") {
+            runShizuku(arrayOf("sh", "-c", "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")) { open() }
+        } else {
+            open()
+        }
+        // Again a moment later, in case the phone app's call screen came on top.
+        main.postDelayed({ open() }, 2500)
     }
 
     private fun startRoot(port: Int, token: String): Boolean = try {

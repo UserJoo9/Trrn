@@ -3,6 +3,8 @@
     <!-- The SIM phone role needs telephony; the carried-phone role does not. -->
     <uses-feature android:name="android.hardware.telephony" android:required="false"/>
     <!-- Trrn host (SIM phone): calls, SMS and the local network link -->
+    <!-- Opens the dark call screen from the background during board calls. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>

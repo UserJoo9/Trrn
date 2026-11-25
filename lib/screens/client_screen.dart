@@ -404,7 +404,11 @@ class _CallViewState extends State<_CallView> {
   Widget build(BuildContext context) {
     final c = widget.client;
     final ringing = c.call == CallState.ringing;
-    var label = ringing ? 'مكالمة جاية...' : 'المكالمة شغالة';
+    var label = ringing
+        ? 'مكالمة جاية...'
+        : c.connecting
+        ? 'جاري الاتصال…'
+        : 'المكالمة شغالة';
     if (!ringing && c.callStarted != null) {
       final d = DateTime.now().difference(c.callStarted!);
       label =

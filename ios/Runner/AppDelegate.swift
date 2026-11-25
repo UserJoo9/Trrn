@@ -687,7 +687,14 @@ final class JitterBuffer {
     if !playing && fill >= targetMs * rate { playing = true }
     var i = 0
     if playing {
+      // More delay than needed (after a burst): play slightly fast by
+      // skipping one sample in 64 until back near the target.
+      let draining = fill > (targetMs + 60) * rate
       while i < count && fill > 0 {
+        if draining && i % 64 == 63 && fill > 1 {
+          head = (head + 1) % ring.count
+          fill -= 1
+        }
         let v = Float(ring[head]) / 32768
         out[i] = v
         last[lastPos] = v
