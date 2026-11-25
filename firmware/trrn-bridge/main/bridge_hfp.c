@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+#include <stdlib.h>
 
 #include "esp_bt.h"
 #include "esp_bt_main.h"
@@ -16,14 +17,10 @@
 #include "esp_hf_client_api.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/ringbuf.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
 #include "bridge.h"
-
-/* About 150 ms of 16 kHz audio from the app waiting to go to the phone. */
-#define TX_RINGBUF_SIZE 4800
 
 static esp_bd_addr_t s_peer;
 static bool s_peer_known;
@@ -32,7 +29,6 @@ static int s_audio_rate; /* 0 when no audio link, else 8000 or 16000 */
 static int s_call_setup; /* esp_hf_client_callsetup_t */
 static int s_call_active;
 static char s_number[32];
-static RingbufHandle_t s_tx_rb;
 
 static void emit_call_event(void)
 {
@@ -66,59 +62,180 @@ bool hfp_connected(void)
     return s_slc_connected;
 }
 
-/* ---- audio over HCI ---------------------------------------------------- */
+/* ---- audio from the app into the call (jitter buffer) ------------------
+ *
+ * The phone's SCO link is the clock: every frame the phone sends us lets us
+ * send one frame back (credits). Audio from the app arrives over Wi-Fi in
+ * bursts, so it waits in a jitter buffer that starts playing once it holds
+ * the target delay; a missing frame is covered by repeating the last one,
+ * fading, then silence. */
+
+#define JB_BYTES 12800 /* 400 ms at 16 kHz */
+
+static portMUX_TYPE s_jb_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t *s_jb;
+static size_t s_jb_head, s_jb_fill;
+static bool s_jb_playing;
+static int s_target_ms = 80;
+static uint32_t s_credit;
+static uint8_t s_last_out[240];
+static size_t s_last_len;
+static int s_conceal_run;
+
+static struct {
+    uint32_t sco_in, sco_out, out_real, out_conceal, out_silence, underruns, overflow_drop, credit_starved;
+    int peak_in, peak_out;
+} s_st;
+
+static int bytes_per_ms(void)
+{
+    return (s_audio_rate ? s_audio_rate : 16000) / 1000 * 2;
+}
+
+static int peak_of(const uint8_t *buf, size_t len)
+{
+    int peak = 0;
+    const int16_t *p = (const int16_t *)buf;
+    for (size_t i = 0; i < len / 2; i++) {
+        int v = p[i] < 0 ? -p[i] : p[i];
+        if (v > peak) {
+            peak = v;
+        }
+    }
+    return peak;
+}
 
 static void audio_from_phone(const uint8_t *buf, uint32_t len)
 {
     /* PCM 16-bit mono from the phone (decoded by the stack for mSBC). */
+    s_st.sco_in++;
+    int pk = peak_of(buf, len);
+    if (pk > s_st.peak_in) {
+        s_st.peak_in = pk;
+    }
     net_send_audio(buf, len);
+    /* One frame in lets one frame out: keeps our sending on the link's clock. */
+    portENTER_CRITICAL(&s_jb_lock);
+    s_credit += len;
+    if (s_credit > 4 * len) {
+        s_credit = 4 * len;
+    }
+    portEXIT_CRITICAL(&s_jb_lock);
+    esp_hf_client_outgoing_data_ready();
 }
 
 static uint32_t audio_to_phone(uint8_t *buf, uint32_t len)
 {
-    if (!s_tx_rb) {
+    if (!s_jb || len > sizeof(s_last_out)) {
         return 0;
     }
-    size_t got = 0;
-    uint8_t *data = xRingbufferReceiveUpTo(s_tx_rb, &got, 0, len);
-    if (!data) {
-        /* Nothing from the app yet: send silence so the link keeps its timing. */
-        memset(buf, 0, len);
-        return len;
+    bool real = false;
+    portENTER_CRITICAL(&s_jb_lock);
+    if (s_credit < len) {
+        portEXIT_CRITICAL(&s_jb_lock);
+        return 0; /* the stack stops asking until the next frame from the phone */
     }
-    memcpy(buf, data, got);
-    vRingbufferReturnItem(s_tx_rb, data);
-    if (got < len) {
-        /* The ring buffer wrapped: fetch the rest, or pad with silence. */
-        size_t more = 0;
-        uint8_t *rest = xRingbufferReceiveUpTo(s_tx_rb, &more, 0, len - got);
-        if (rest) {
-            memcpy(buf + got, rest, more);
-            vRingbufferReturnItem(s_tx_rb, rest);
-            got += more;
+    s_credit -= len;
+    size_t target = (size_t)s_target_ms * bytes_per_ms();
+    if (!s_jb_playing && s_jb_fill >= target) {
+        s_jb_playing = true;
+    }
+    if (s_jb_playing && s_jb_fill >= len) {
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = s_jb[(s_jb_head + i) % JB_BYTES];
         }
-        memset(buf + got, 0, len - got);
+        s_jb_head = (s_jb_head + len) % JB_BYTES;
+        s_jb_fill -= len;
+        real = true;
+    } else if (s_jb_playing) {
+        /* Ran dry: wait for the target delay again before playing. */
+        s_jb_playing = false;
+        s_st.underruns++;
+    }
+    portEXIT_CRITICAL(&s_jb_lock);
+
+    s_st.sco_out++;
+    if (real) {
+        s_st.out_real++;
+        s_conceal_run = 0;
+        memcpy(s_last_out, buf, len);
+        s_last_len = len;
+        int pk = peak_of(buf, len);
+        if (pk > s_st.peak_out) {
+            s_st.peak_out = pk;
+        }
+    } else if (s_last_len == len && s_conceal_run < 4) {
+        /* Cover a short gap with the last frame, quieter each time. */
+        s_conceal_run++;
+        int16_t *d = (int16_t *)buf;
+        const int16_t *src = (const int16_t *)s_last_out;
+        int shift = s_conceal_run;
+        for (size_t i = 0; i < len / 2; i++) {
+            d[i] = src[i] >> shift;
+        }
+        s_st.out_conceal++;
+    } else {
+        memset(buf, 0, len);
+        s_st.out_silence++;
     }
     return len;
 }
 
 void hfp_audio_from_peer(const uint8_t *pcm, size_t len)
 {
-    if (!s_tx_rb || s_audio_rate == 0) {
+    if (!s_jb || s_audio_rate == 0) {
         return;
     }
-    /* Drop audio instead of blocking when the app sends faster than the link. */
-    if (xRingbufferSend(s_tx_rb, pcm, len, 0) == pdTRUE) {
-        esp_hf_client_outgoing_data_ready();
+    portENTER_CRITICAL(&s_jb_lock);
+    /* Too much delay built up (a burst after a stall): drop the oldest. */
+    size_t limit = (size_t)(s_target_ms + 160) * bytes_per_ms();
+    if (s_jb_fill + len > limit || s_jb_fill + len > JB_BYTES) {
+        size_t keep = (size_t)s_target_ms * bytes_per_ms();
+        size_t drop = s_jb_fill + len > keep ? s_jb_fill + len - keep : 0;
+        if (drop > s_jb_fill) {
+            drop = s_jb_fill;
+        }
+        drop &= ~(size_t)1;
+        s_jb_head = (s_jb_head + drop) % JB_BYTES;
+        s_jb_fill -= drop;
+        s_st.overflow_drop++;
     }
+    size_t tail = (s_jb_head + s_jb_fill) % JB_BYTES;
+    for (size_t i = 0; i < len && s_jb_fill < JB_BYTES; i++) {
+        s_jb[(tail + i) % JB_BYTES] = pcm[i];
+        s_jb_fill++;
+    }
+    portEXIT_CRITICAL(&s_jb_lock);
+}
+
+/* Follows how bursty Wi-Fi is: the target delay covers the longest recent gap. */
+static void adapt_target(int max_gap_ms)
+{
+    int t = max_gap_ms + 20;
+    if (t < 60) {
+        t = 60;
+    }
+    if (t > 240) {
+        t = 240;
+    }
+    /* Grow at once, shrink slowly. */
+    s_target_ms = t > s_target_ms ? t : (s_target_ms * 7 + t) / 8;
 }
 
 static void audio_open(int rate)
 {
     s_audio_rate = rate;
-    if (!s_tx_rb) {
-        s_tx_rb = xRingbufferCreate(TX_RINGBUF_SIZE, RINGBUF_TYPE_BYTEBUF);
+    portENTER_CRITICAL(&s_jb_lock);
+    s_jb_head = s_jb_fill = 0;
+    s_jb_playing = false;
+    s_credit = 0;
+    portEXIT_CRITICAL(&s_jb_lock);
+    if (!s_jb) {
+        s_jb = malloc(JB_BYTES);
     }
+    s_last_len = 0;
+    memset(&s_st, 0, sizeof(s_st));
+    net_reset_stats();
     esp_hf_client_register_data_callback(audio_from_phone, audio_to_phone);
     char json[64];
     snprintf(json, sizeof(json), "{\"t\":\"audio\",\"rate\":%d}", rate);
@@ -128,11 +245,33 @@ static void audio_open(int rate)
 static void audio_close(void)
 {
     s_audio_rate = 0;
-    if (s_tx_rb) {
-        vRingbufferDelete(s_tx_rb);
-        s_tx_rb = NULL;
-    }
     net_send_event("{\"t\":\"audio\",\"rate\":0}");
+}
+
+/* Every 2 s during a call: what went through each side, on the serial log
+ * and to the app (event "stats"). */
+static void stats_task(void *arg)
+{
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        if (s_audio_rate == 0) {
+            continue;
+        }
+        char net[200];
+        int max_gap = net_stats_json(net, sizeof(net));
+        adapt_target(max_gap);
+        char json[440];
+        snprintf(json, sizeof(json),
+                 "{\"t\":\"stats\",\"rate\":%d,\"sco_in\":%" PRIu32 ",\"sco_out\":%" PRIu32 ",\"real\":%" PRIu32
+                 ",\"conceal\":%" PRIu32 ",\"silence\":%" PRIu32 ",\"under\":%" PRIu32 ",\"drop\":%" PRIu32
+                 ",\"jb_ms\":%d,\"target_ms\":%d,\"peak_in\":%d,\"peak_out\":%d,%s}",
+                 s_audio_rate, s_st.sco_in, s_st.sco_out, s_st.out_real, s_st.out_conceal, s_st.out_silence,
+                 s_st.underruns, s_st.overflow_drop, (int)(s_jb_fill / bytes_per_ms()), s_target_ms, s_st.peak_in,
+                 s_st.peak_out, net);
+        ESP_LOGI(TRRN_TAG, "%s", json);
+        net_send_event(json);
+        memset(&s_st, 0, sizeof(s_st));
+    }
 }
 
 /* ---- commands from the app ---------------------------------------------- */
@@ -309,4 +448,5 @@ void hfp_start(void)
     ESP_LOGI(TRRN_TAG, "Bluetooth ready as \"%s\"", CONFIG_TRRN_BT_NAME);
     reconnect_last_phone();
     xTaskCreatePinnedToCore(reconnect_task, "trrn_reconnect", 3072, NULL, 2, NULL, 0);
+    xTaskCreatePinnedToCore(stats_task, "trrn_stats", 4096, NULL, 2, NULL, 1);
 }

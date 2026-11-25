@@ -4,6 +4,8 @@
  * Joins the SIM phone's hotspot (or home Wi-Fi), broadcasts a beacon so the
  * app can find it, and exchanges audio and commands with one app over UDP.
  */
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_event.h"
@@ -12,6 +14,9 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/ringbuf.h"
+#include "esp_coexist.h"
+#include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -26,9 +31,27 @@ static struct sockaddr_in s_peer_addr;
 static volatile bool s_has_peer;
 static volatile TickType_t s_last_heard;
 
-/* Outgoing audio is gathered into 20 ms frames before it is sent. */
-static uint8_t s_audio_frame[1 + AUDIO_CHUNK];
-static size_t s_audio_fill;
+/* Call audio for the app waits here (the Bluetooth callback must not block
+ * on Wi-Fi) and is sent in 20 ms frames by its own task, each with a
+ * sequence number so the app can count losses. */
+static RingbufHandle_t s_up_rb;
+static uint16_t s_tx_seq;
+
+/* Counters for the stats event, reset every 2 s. */
+static struct {
+    uint32_t tx_pkts, tx_fail, tx_overflow;
+    uint32_t rx_pkts, rx_lost, rx_late;
+    int64_t last_rx_us;
+    int max_gap_ms;
+    int64_t jitter_us; /* mean deviation from 20 ms, x16 (RFC 3550 style) */
+    bool seq_known;
+    uint16_t next_seq;
+} s_ns;
+
+void net_reset_stats(void)
+{
+    memset(&s_ns, 0, sizeof(s_ns));
+}
 
 bool net_has_peer(void)
 {
@@ -40,29 +63,124 @@ static void send_raw(const uint8_t *data, size_t len)
     if (s_sock < 0 || !s_has_peer) {
         return;
     }
-    sendto(s_sock, data, len, MSG_DONTWAIT, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
+    if (sendto(s_sock, data, len, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr)) < 0) {
+        s_ns.tx_fail++;
+    }
 }
 
 void net_send_audio(const uint8_t *pcm, size_t len)
 {
-    while (len > 0) {
-        size_t room = AUDIO_CHUNK - s_audio_fill;
-        size_t n = len < room ? len : room;
-        memcpy(s_audio_frame + 1 + s_audio_fill, pcm, n);
-        s_audio_fill += n;
-        pcm += n;
-        len -= n;
-        if (s_audio_fill == AUDIO_CHUNK) {
-            s_audio_frame[0] = TRRN_PKT_AUDIO;
-            send_raw(s_audio_frame, 1 + AUDIO_CHUNK);
-            s_audio_fill = 0;
+    if (!s_up_rb || !s_has_peer) {
+        return;
+    }
+    if (xRingbufferSend(s_up_rb, pcm, len, 0) != pdTRUE) {
+        s_ns.tx_overflow++;
+    }
+}
+
+static void sender_task(void *arg)
+{
+    static uint8_t pkt[3 + AUDIO_CHUNK];
+    size_t fill = 0;
+    while (true) {
+        size_t got = 0;
+        uint8_t *data = xRingbufferReceiveUpTo(s_up_rb, &got, pdMS_TO_TICKS(100), AUDIO_CHUNK - fill);
+        if (!data) {
+            continue;
+        }
+        memcpy(pkt + 3 + fill, data, got);
+        vRingbufferReturnItem(s_up_rb, data);
+        fill += got;
+        if (fill == AUDIO_CHUNK) {
+            pkt[0] = TRRN_PKT_AUDIO_SEQ;
+            pkt[1] = s_tx_seq & 0xff;
+            pkt[2] = s_tx_seq >> 8;
+            s_tx_seq++;
+            send_raw(pkt, sizeof(pkt));
+            s_ns.tx_pkts++;
+            fill = 0;
         }
     }
 }
 
+static void count_rx(const uint8_t *seq_bytes)
+{
+    int64_t now = esp_timer_get_time();
+    s_ns.rx_pkts++;
+    if (s_ns.last_rx_us) {
+        int64_t gap = now - s_ns.last_rx_us;
+        if (gap / 1000 > s_ns.max_gap_ms) {
+            s_ns.max_gap_ms = (int)(gap / 1000);
+        }
+        int64_t d = gap - 20000;
+        if (d < 0) {
+            d = -d;
+        }
+        s_ns.jitter_us += d - (s_ns.jitter_us + 8) / 16;
+    }
+    s_ns.last_rx_us = now;
+    if (seq_bytes) {
+        uint16_t seq = seq_bytes[0] | (seq_bytes[1] << 8);
+        if (s_ns.seq_known) {
+            int16_t diff = (int16_t)(seq - s_ns.next_seq);
+            if (diff > 0) {
+                s_ns.rx_lost += diff;
+            } else if (diff < 0) {
+                s_ns.rx_late++;
+                return;
+            }
+        }
+        s_ns.seq_known = true;
+        s_ns.next_seq = seq + 1;
+    }
+}
+
+/* Network part of the stats as JSON members; returns the longest gap
+ * between audio packets from the app (ms) in this period. */
+int net_stats_json(char *out, size_t size)
+{
+    wifi_ap_record_t ap = {0};
+    int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+    wifi_ps_type_t ps = WIFI_PS_MIN_MODEM;
+    esp_wifi_get_ps(&ps);
+    int gap = s_ns.max_gap_ms;
+    snprintf(out, size,
+             "\"tx\":%" PRIu32 ",\"tx_fail\":%" PRIu32 ",\"tx_ovf\":%" PRIu32 ",\"rx\":%" PRIu32 ",\"rx_lost\":%" PRIu32
+             ",\"rx_late\":%" PRIu32 ",\"rx_gap_ms\":%d,\"rx_jit_ms\":%d,\"rssi\":%d,\"ch\":%d,\"ps\":%d",
+             s_ns.tx_pkts, s_ns.tx_fail, s_ns.tx_overflow, s_ns.rx_pkts, s_ns.rx_lost, s_ns.rx_late, gap,
+             (int)(s_ns.jitter_us / 16 / 1000), rssi, ap.primary, (int)ps);
+    s_ns.tx_pkts = s_ns.tx_fail = s_ns.tx_overflow = s_ns.rx_pkts = s_ns.rx_lost = s_ns.rx_late = 0;
+    s_ns.max_gap_ms = 0;
+    return gap;
+}
+
+/* PS:NONE / PS:MIN / PS:MAX and COEX:BT / COEX:WIFI / COEX:BAL, to tune a
+ * live call. */
+const char *net_tune(const char *cmd)
+{
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (strcmp(cmd, "PS:NONE") == 0) {
+        err = esp_wifi_set_ps(WIFI_PS_NONE);
+    } else if (strcmp(cmd, "PS:MIN") == 0) {
+        err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    } else if (strcmp(cmd, "PS:MAX") == 0) {
+        err = esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    } else if (strncmp(cmd, "COEX:", 5) == 0) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        esp_coex_prefer_t p = strcmp(cmd + 5, "BT") == 0     ? ESP_COEX_PREFER_BT
+                              : strcmp(cmd + 5, "WIFI") == 0 ? ESP_COEX_PREFER_WIFI
+                                                             : ESP_COEX_PREFER_BALANCE;
+        err = esp_coex_preference_set(p);
+#pragma GCC diagnostic pop
+    }
+    ESP_LOGI(TRRN_TAG, "%s -> %s", cmd, esp_err_to_name(err));
+    return err == ESP_OK ? "OK" : esp_err_to_name(err);
+}
+
 void net_send_event(const char *json)
 {
-    uint8_t buf[340];
+    uint8_t buf[460];
     size_t len = strlen(json);
     if (len > sizeof(buf) - 1) {
         len = sizeof(buf) - 1;
@@ -128,6 +246,7 @@ static void apply_wifi(const char *ssid, const char *pass)
     wifi_config_t wc = {0};
     strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
     strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
+    wc.sta.listen_interval = 1;
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     s_connecting_since = xTaskGetTickCount();
@@ -177,7 +296,19 @@ static void udp_task(void *arg)
         }
         case TRRN_PKT_AUDIO:
             s_last_heard = xTaskGetTickCount();
+            count_rx(NULL);
             hfp_audio_from_peer(buf + 1, n - 1);
+            break;
+        case TRRN_PKT_AUDIO_SEQ:
+            if (n < 3) {
+                break;
+            }
+            s_last_heard = xTaskGetTickCount();
+            uint32_t late_before = s_ns.rx_late;
+            count_rx(buf + 1);
+            if (s_ns.rx_late == late_before) {
+                hfp_audio_from_peer(buf + 3, n - 3);
+            }
             break;
         case TRRN_PKT_COMMAND: {
             s_last_heard = xTaskGetTickCount();
@@ -273,6 +404,8 @@ void net_start(void)
     /* Modem sleep is required while Bluetooth runs alongside Wi-Fi. */
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 
+    s_up_rb = xRingbufferCreate(4096, RINGBUF_TYPE_BYTEBUF);
     xTaskCreatePinnedToCore(udp_task, "trrn_udp", 4096, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(sender_task, "trrn_send", 3072, NULL, 11, NULL, 1);
     xTaskCreatePinnedToCore(beacon_task, "trrn_beacon", 3072, NULL, 3, NULL, 1);
 }

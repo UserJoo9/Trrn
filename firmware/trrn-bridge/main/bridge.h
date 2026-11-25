@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.1.0"
+#define TRRN_FW_VERSION "1.2.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -18,6 +18,8 @@
 /* Packet types (first byte of every UDP datagram). */
 #define TRRN_PKT_HELLO 'H'   /* app -> bridge: register as the audio peer */
 #define TRRN_PKT_AUDIO 'A'   /* both ways: PCM 16-bit little-endian mono */
+/* both ways: 16-bit sequence number (little-endian), then PCM as for 'A'. */
+#define TRRN_PKT_AUDIO_SEQ 'S'
 #define TRRN_PKT_COMMAND 'C' /* app -> bridge: text command */
 #define TRRN_PKT_EVENT 'E'   /* bridge -> app: JSON event */
 
@@ -47,3 +49,6 @@ void serial_start(void);
 void net_status_json(char *out, size_t size);
 bool net_set_wifi(const char *ssid, const char *password);
 void net_clear_wifi(void);
+void net_reset_stats(void);
+int net_stats_json(char *out, size_t size);
+const char *net_tune(const char *cmd);
