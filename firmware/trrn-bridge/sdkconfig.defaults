@@ -34,3 +34,5 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # The serial port is also the USB cable link to the SIM phone (bridge_usb.c).
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
+# Keep receiving on the cable while flash is being written (updates).
+CONFIG_UART_ISR_IN_IRAM=y

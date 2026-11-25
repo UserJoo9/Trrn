@@ -234,7 +234,9 @@ void ota_usb_packet(const uint8_t *p, int n)
         s_usb_got = 0;
         s_usb_slot = esp_ota_get_next_update_partition(NULL);
         if (!s_usb_slot || s_usb_size == 0 || s_usb_size > s_usb_slot->size ||
-            esp_ota_begin(s_usb_slot, s_usb_size, &s_usb_ota) != ESP_OK) {
+            /* Erase as the data comes (a sector at a time) instead of the
+             * whole slot up front, which kept the cable silent for seconds. */
+            esp_ota_begin(s_usb_slot, OTA_WITH_SEQUENTIAL_WRITES, &s_usb_ota) != ESP_OK) {
             ota_event("err", "could not prepare the update slot");
             return;
         }
