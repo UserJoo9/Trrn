@@ -57,7 +57,7 @@ class BoardUpdater extends ChangeNotifier {
   Future<void> update(BoardLink board) async {
     if (busy) return;
     final address = board.address;
-    if (address == null || !board.found) {
+    if (!board.cableUp && (address == null || !board.found)) {
       _set('failed', 'مش لاقي البوردة على الشبكة.');
       return;
     }
@@ -71,11 +71,17 @@ class BoardUpdater extends ChangeNotifier {
         .asUint8List();
     final hash = sha256.convert(image).toString();
     _set('sending', 'ببعت النسخة $bundledVersion للبوردة...', 0);
+    if (board.cableUp) {
+      final ok = await _overCable(board, image, sha256.convert(image).bytes);
+      if (!ok) return;
+      await _waitForVersion(board);
+      return;
+    }
 
     Socket? socket;
     try {
       socket = await Socket.connect(
-        address,
+        address!,
         port,
         timeout: const Duration(seconds: 5),
       );
@@ -152,6 +158,87 @@ class BoardUpdater extends ChangeNotifier {
       socket.destroy();
     }
 
+    await _waitForVersion(board);
+  }
+
+  /// Sends the image over the USB cable, one acknowledged chunk at a time.
+  Future<bool> _overCable(
+    BoardLink board,
+    Uint8List image,
+    List<int> digest,
+  ) async {
+    StreamController<Map<String, Object?>>? events =
+        StreamController<Map<String, Object?>>();
+    board.onOta = (e) => events?.add(e);
+    final queue = StreamIterator(events.stream);
+    Future<Map<String, Object?>?> next() async {
+      try {
+        return await queue.moveNext().timeout(const Duration(seconds: 4))
+            ? queue.current
+            : null;
+      } on TimeoutException {
+        return null;
+      }
+    }
+
+    Uint8List u32(int v) =>
+        Uint8List(4)..buffer.asByteData().setUint32(0, v, Endian.little);
+    try {
+      board.sendPacket(
+        Uint8List.fromList([0x55, 0x42, ...u32(image.length), ...digest]),
+      );
+      var e = await next();
+      if (e?['state'] != 'ready') {
+        _set('failed', _why(e == null ? null : 'ERR ${e['detail']}'));
+        return false;
+      }
+      const chunk = 2048;
+      var off = 0;
+      var tries = 0;
+      while (off < image.length) {
+        final end = off + chunk > image.length ? image.length : off + chunk;
+        board.sendPacket(
+          Uint8List.fromList([
+            0x55,
+            0x44,
+            ...u32(off),
+            ...Uint8List.sublistView(image, off, end),
+          ]),
+        );
+        e = await next();
+        final at = (e?['at'] as num?)?.toInt();
+        if (e?['state'] == 'err') {
+          _set('failed', _why('ERR ${e?['detail']}'));
+          return false;
+        }
+        if (at != null && at > off) {
+          off = at;
+          tries = 0;
+          _set(
+            'sending',
+            'ببعت النسخة $bundledVersion للبوردة بالكابل...',
+            off / image.length,
+          );
+        } else if (++tries > 5) {
+          _set('failed', _why(null));
+          return false;
+        }
+      }
+      board.sendPacket(Uint8List.fromList([0x55, 0x46]));
+      e = await next();
+      if (e?['state'] != 'ok') {
+        _set('failed', _why(e == null ? null : 'ERR ${e['detail']}'));
+        return false;
+      }
+      return true;
+    } finally {
+      board.onOta = null;
+      await events.close();
+      events = null;
+    }
+  }
+
+  Future<void> _waitForVersion(BoardLink board) async {
     // The board restarts into the new version; wait for its status.
     _set('restarting', 'البوردة بتعمل ريستارت على النسخة الجديدة...', 1);
     board.firmware = '';

@@ -49,6 +49,12 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   /// 0 without a call audio link, else 8000 or 16000.
   int audioRate = 0;
 
+  /// Firmware update steps from the board over the cable (BoardUpdater).
+  void Function(Map<String, Object?> event)? onOta;
+
+  /// Sends a raw packet to the board (the cable when it is up).
+  void sendPacket(Uint8List data) => _send(data);
+
   /// Networks the board can see (2.4 GHz only), from SCAN.
   List<({String ssid, int rssi, int channel})> networks = [];
   bool scanning = false;
@@ -304,6 +310,9 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         audioRate = (e['rate'] as num?)?.toInt() ?? 0;
       case 'reply':
         lastReply = '${e['text'] ?? ''}';
+      case 'ota':
+        onOta?.call(e);
+        return;
       case 'scan':
         scanning = false;
         networks = [
