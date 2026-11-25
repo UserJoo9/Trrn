@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.5.0"
+#define TRRN_FW_VERSION "1.6.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -38,6 +38,9 @@ void hfp_audio_from_peer(const uint8_t *pcm, size_t len);
 void hfp_describe_state(char *out, size_t size);
 bool hfp_connected(void);
 bool hfp_call_audio_open(void);
+
+/* bridge_spp.c: setup commands over Bluetooth (SPP). */
+void spp_start(void);
 
 /* bridge_ota.c */
 void ota_start(void);

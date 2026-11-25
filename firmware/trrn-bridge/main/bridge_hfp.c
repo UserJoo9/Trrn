@@ -457,6 +457,7 @@ void hfp_start(void)
 
     ESP_ERROR_CHECK(esp_hf_client_register_callback(hf_client_cb));
     ESP_ERROR_CHECK(esp_hf_client_init());
+    spp_start();
     esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
 
     ESP_LOGI(TRRN_TAG, "Bluetooth ready as \"%s\"", CONFIG_TRRN_BT_NAME);

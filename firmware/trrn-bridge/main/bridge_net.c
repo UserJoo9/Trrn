@@ -247,6 +247,12 @@ void net_send_event(const char *json)
 static char s_ssid[33];
 static char s_ip[16] = "";
 static volatile bool s_using_fallback;
+/* A network was set up: keep trying it (fix it over Bluetooth if wrong);
+ * the Trrn hotspot is only the factory default. */
+static bool s_has_saved;
+static char s_saved_ssid[33];
+/* Why the last attempt to join failed (wifi_err_reason_t), 0 when joined. */
+static volatile int s_wifi_err;
 static volatile TickType_t s_connecting_since;
 
 static bool load_wifi(char *ssid, size_t ssid_size, char *pass, size_t pass_size)
@@ -309,8 +315,8 @@ void net_status_json(char *out, size_t size)
     int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
     snprintf(out, size,
              "{\"t\":\"status\",\"fw\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"fallback\":%d,\"rssi\":%d,"
-             "\"up\":%lld,\"reset\":%d,%s}",
-             TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, rssi, esp_timer_get_time() / 1000000,
+             "\"wifi_err\":%d,\"up\":%lld,\"reset\":%d,%s}",
+             TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, rssi, s_wifi_err, esp_timer_get_time() / 1000000,
              (int)esp_reset_reason(), bt);
 }
 
@@ -447,16 +453,26 @@ static void beacon_task(void *arg)
         if (s_has_peer && xTaskGetTickCount() - s_last_heard > pdMS_TO_TICKS(30000)) {
             s_has_peer = false;
         }
-        /* The saved network did not work for 30 s: use the default one. */
-        if (!s_ip[0] && !s_using_fallback && xTaskGetTickCount() - s_connecting_since > pdMS_TO_TICKS(30000)) {
-            char def_ssid[33], def_pass[64];
-            strlcpy(def_ssid, CONFIG_TRRN_WIFI_SSID, sizeof(def_ssid));
-            strlcpy(def_pass, CONFIG_TRRN_WIFI_PASSWORD, sizeof(def_pass));
-            if (strcmp(s_ssid, def_ssid) != 0) {
-                ESP_LOGW(TRRN_TAG, "could not join \"%s\", trying the default \"%s\"", s_ssid, def_ssid);
+        /* The saved network has not worked for 2 minutes (it can also be
+         * fixed over Bluetooth): try the factory hotspot "Trrn" for a minute,
+         * then the saved network again, and so on. */
+        TickType_t waiting = xTaskGetTickCount() - s_connecting_since;
+        if (s_has_saved && !s_ip[0]) {
+            if (!s_using_fallback && waiting > pdMS_TO_TICKS(120000)) {
+                ESP_LOGW(TRRN_TAG, "could not join \"%s\", trying the hotspot \"%s\"", s_ssid,
+                         CONFIG_TRRN_WIFI_SSID);
+                strlcpy(s_saved_ssid, s_ssid, sizeof(s_saved_ssid));
                 s_using_fallback = true;
-                apply_wifi(def_ssid, def_pass);
+                apply_wifi(CONFIG_TRRN_WIFI_SSID, CONFIG_TRRN_WIFI_PASSWORD);
                 esp_wifi_disconnect();
+            } else if (s_using_fallback && waiting > pdMS_TO_TICKS(60000)) {
+                char ssid[33], pass[64];
+                if (load_wifi(ssid, sizeof(ssid), pass, sizeof(pass))) {
+                    ESP_LOGI(TRRN_TAG, "trying the saved network \"%s\" again", ssid);
+                    s_using_fallback = false;
+                    apply_wifi(ssid, pass);
+                    esp_wifi_disconnect();
+                }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -466,6 +482,9 @@ static void beacon_task(void *arg)
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
+        if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            s_wifi_err = ((wifi_event_sta_disconnected_t *)data)->reason;
+        }
         if (id == WIFI_EVENT_STA_DISCONNECTED && s_ip[0]) {
             s_ip[0] = '\0';
             s_connecting_since = xTaskGetTickCount();
@@ -474,6 +493,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        s_wifi_err = 0;
         ESP_LOGI(TRRN_TAG, "Wi-Fi connected to \"%s\", IP %s", s_ssid, s_ip);
     }
 }
@@ -490,7 +510,8 @@ void net_start(void)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     char ssid[33], pass[64];
-    if (!load_wifi(ssid, sizeof(ssid), pass, sizeof(pass))) {
+    s_has_saved = load_wifi(ssid, sizeof(ssid), pass, sizeof(pass));
+    if (!s_has_saved) {
         strlcpy(ssid, CONFIG_TRRN_WIFI_SSID, sizeof(ssid));
         strlcpy(pass, CONFIG_TRRN_WIFI_PASSWORD, sizeof(pass));
         s_using_fallback = true;
