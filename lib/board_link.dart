@@ -187,6 +187,15 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     _lastTx = now;
     _txPkts++;
     final pcm = audioRate == 8000 ? _downsample(pcm16k) : pcm16k;
+    if (!_boardHasSeq) {
+      // Boards before 1.2.0 only know 'A' (no sequence number).
+      _send(
+        Uint8List(pcm.length + 1)
+          ..[0] = 0x41
+          ..setRange(1, pcm.length + 1, pcm),
+      );
+      return;
+    }
     final seq = _txSeq++ & 0xffff;
     _send(
       Uint8List(pcm.length + 3)
@@ -195,6 +204,12 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         ..[2] = seq >> 8
         ..setRange(3, pcm.length + 3, pcm),
     );
+  }
+
+  bool get _boardHasSeq {
+    final parts = firmware.split('.').map(int.tryParse).toList();
+    if (parts.length < 2 || parts[0] == null || parts[1] == null) return false;
+    return parts[0]! > 1 || (parts[0] == 1 && parts[1]! >= 2);
   }
 
   // ---- counters, logged every 5 s during a call ([TrrnBoard] in logcat) ----
