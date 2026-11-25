@@ -253,6 +253,8 @@ static bool s_has_saved;
 static char s_saved_ssid[33];
 /* Why the last attempt to join failed (wifi_err_reason_t), 0 when joined. */
 static volatile int s_wifi_err;
+/* SCAN paused joining: do not reconnect from the event handler meanwhile. */
+static volatile bool s_scanning;
 static volatile TickType_t s_connecting_since;
 
 static bool load_wifi(char *ssid, size_t ssid_size, char *pass, size_t pass_size)
@@ -324,7 +326,21 @@ void net_scan_json(char *out, size_t size)
 {
     wifi_scan_config_t cfg = {.show_hidden = false};
     size_t n = snprintf(out, size, "{\"t\":\"scan\",\"list\":[");
-    if (esp_wifi_scan_start(&cfg, true) == ESP_OK) {
+    /* A scan is refused while the station is busy trying to join: stop
+     * trying for a moment (only when not connected), scan, then go on. */
+    bool paused = false;
+    esp_err_t err = esp_wifi_scan_start(&cfg, true);
+    for (int i = 0; err != ESP_OK && i < 3; i++) {
+        if (!s_ip[0]) {
+            s_scanning = true;
+            esp_wifi_disconnect();
+            paused = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(400));
+        err = esp_wifi_scan_start(&cfg, true);
+    }
+    ESP_LOGI(TRRN_TAG, "scan: %s", esp_err_to_name(err));
+    if (err == ESP_OK) {
         uint16_t count = 12;
         wifi_ap_record_t recs[12];
         esp_wifi_scan_get_ap_records(&count, recs);
@@ -344,6 +360,10 @@ void net_scan_json(char *out, size_t size)
         }
     }
     snprintf(out + n, size - n, "]}");
+    if (paused) {
+        s_scanning = false;
+        esp_wifi_connect();
+    }
 }
 
 static void udp_task(void *arg)
@@ -489,7 +509,9 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_ip[0] = '\0';
             s_connecting_since = xTaskGetTickCount();
         }
-        esp_wifi_connect();
+        if (!s_scanning) {
+            esp_wifi_connect();
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
