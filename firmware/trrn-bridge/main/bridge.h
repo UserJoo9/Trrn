@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.7.0"
+#define TRRN_FW_VERSION "1.8.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -41,6 +41,17 @@ bool hfp_call_audio_open(void);
 
 /* bridge_spp.c: setup commands over Bluetooth (SPP). */
 void spp_start(void);
+
+/* bridge_usb.c: the USB cable to the SIM phone (frames over UART0). */
+void usb_start(void);
+bool usb_active(void);
+bool usb_take_first_hello(void);
+void usb_send_packet(const uint8_t *data, size_t len);
+void usb_call_audio(bool open);
+
+/* bridge_net.c: one packet from the app (from = NULL for the cable). */
+struct sockaddr_in;
+void net_handle_packet(uint8_t *buf, int n, const struct sockaddr_in *from);
 
 /* bridge_ota.c */
 void ota_start(void);

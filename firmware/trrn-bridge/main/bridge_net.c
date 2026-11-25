@@ -70,6 +70,11 @@ bool net_has_peer(void)
 
 static void send_raw(const uint8_t *data, size_t len)
 {
+    if (usb_active()) {
+        /* Cable to the SIM phone: everything goes there, not over Wi-Fi. */
+        usb_send_packet(data, len);
+        return;
+    }
     if (s_sock < 0 || !s_has_peer) {
         return;
     }
@@ -80,7 +85,7 @@ static void send_raw(const uint8_t *data, size_t len)
 
 void net_send_audio(const uint8_t *pcm, size_t len)
 {
-    if (!s_up_rb || !s_has_peer) {
+    if (!s_up_rb || !(s_has_peer || usb_active())) {
         return;
     }
     if (xRingbufferSend(s_up_rb, pcm, len, 0) != pdTRUE) {
@@ -374,6 +379,86 @@ void net_scan_json(char *out, size_t size)
     }
 }
 
+/* One packet from the app, over UDP (from = sender) or the USB cable
+ * (from = NULL). buf must have room for one more byte. */
+void net_handle_packet(uint8_t *buf, int n, const struct sockaddr_in *from)
+{
+    if (n <= 0) {
+        return;
+    }
+    switch (buf[0]) {
+    case TRRN_PKT_HELLO: {
+        /* The latest app to say hello gets the audio. */
+        bool first = from ? !s_has_peer : usb_take_first_hello();
+        if (from) {
+            s_peer_addr = *from;
+            s_has_peer = true;
+        }
+        s_last_heard = xTaskGetTickCount();
+        if (first) {
+            char json[400];
+            net_status_json(json, sizeof(json));
+            net_send_event(json);
+        }
+        break;
+    }
+    case TRRN_PKT_AUDIO:
+        s_last_heard = xTaskGetTickCount();
+        count_rx(NULL);
+        hfp_audio_from_peer(buf + 1, n - 1);
+        break;
+    case TRRN_PKT_AUDIO_SEQ:
+        if (n < 3) {
+            break;
+        }
+        s_last_heard = xTaskGetTickCount();
+        if (count_rx(buf + 1) >= 0) {
+            hfp_audio_from_peer(buf + 3, n - 3);
+        }
+        break;
+    case TRRN_PKT_AUDIO_RED: {
+        /* seq, this frame, the previous frame */
+        if (n < 3 || (n - 3) % 2) {
+            break;
+        }
+        s_last_heard = xTaskGetTickCount();
+        int half = (n - 3) / 2;
+        int missed = count_rx(buf + 1);
+        if (missed < 0) {
+            break;
+        }
+        if (missed == 1) {
+            /* The one lost packet's audio is in this one. */
+            hfp_audio_from_peer(buf + 3 + half, half);
+            s_ns.rx_recovered++;
+        }
+        hfp_audio_from_peer(buf + 3, half);
+        break;
+    }
+    case TRRN_PKT_COMMAND: {
+        s_last_heard = xTaskGetTickCount();
+        buf[n] = '\0';
+        /* Commands may come before any hello (e.g. Wi-Fi setup): reply to the sender. */
+        if (from) {
+            s_peer_addr = *from;
+            s_has_peer = true;
+        }
+        char reply[900];
+        bridge_command((const char *)buf + 1, reply, sizeof(reply));
+        if (reply[0] == '{') {
+            net_send_event(reply);
+        } else {
+            char json[980];
+            snprintf(json, sizeof(json), "{\"t\":\"reply\",\"text\":\"%s\"}", reply);
+            net_send_event(json);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 static void udp_task(void *arg)
 {
     s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -393,73 +478,7 @@ static void udp_task(void *arg)
         if (n <= 0) {
             continue;
         }
-        switch (buf[0]) {
-        case TRRN_PKT_HELLO: {
-            /* The latest app to say hello gets the audio. */
-            bool first = !s_has_peer;
-            s_peer_addr = from;
-            s_has_peer = true;
-            s_last_heard = xTaskGetTickCount();
-            if (first) {
-                char json[400];
-                net_status_json(json, sizeof(json));
-                net_send_event(json);
-            }
-            break;
-        }
-        case TRRN_PKT_AUDIO:
-            s_last_heard = xTaskGetTickCount();
-            count_rx(NULL);
-            hfp_audio_from_peer(buf + 1, n - 1);
-            break;
-        case TRRN_PKT_AUDIO_SEQ:
-            if (n < 3) {
-                break;
-            }
-            s_last_heard = xTaskGetTickCount();
-            if (count_rx(buf + 1) >= 0) {
-                hfp_audio_from_peer(buf + 3, n - 3);
-            }
-            break;
-        case TRRN_PKT_AUDIO_RED: {
-            /* seq, this frame, the previous frame */
-            if (n < 3 || (n - 3) % 2) {
-                break;
-            }
-            s_last_heard = xTaskGetTickCount();
-            int half = (n - 3) / 2;
-            int missed = count_rx(buf + 1);
-            if (missed < 0) {
-                break;
-            }
-            if (missed == 1) {
-                /* The one lost packet's audio is in this one. */
-                hfp_audio_from_peer(buf + 3 + half, half);
-                s_ns.rx_recovered++;
-            }
-            hfp_audio_from_peer(buf + 3, half);
-            break;
-        }
-        case TRRN_PKT_COMMAND: {
-            s_last_heard = xTaskGetTickCount();
-            buf[n] = '\0';
-            /* Commands may come before any hello (e.g. Wi-Fi setup): reply to the sender. */
-            s_peer_addr = from;
-            s_has_peer = true;
-            char reply[900];
-            bridge_command((const char *)buf + 1, reply, sizeof(reply));
-            if (reply[0] == '{') {
-                net_send_event(reply);
-            } else {
-                char json[980];
-                snprintf(json, sizeof(json), "{\"t\":\"reply\",\"text\":\"%s\"}", reply);
-                net_send_event(json);
-            }
-            break;
-        }
-        default:
-            break;
-        }
+        net_handle_packet(buf, n, &from);
     }
 }
 

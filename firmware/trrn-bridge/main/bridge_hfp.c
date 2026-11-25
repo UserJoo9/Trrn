@@ -251,6 +251,7 @@ static void audio_open(int rate)
     memset(&s_st, 0, sizeof(s_st));
     net_reset_stats();
     esp_hf_client_register_data_callback(audio_from_phone, audio_to_phone);
+    usb_call_audio(true);
     char json[64];
     snprintf(json, sizeof(json), "{\"t\":\"audio\",\"rate\":%d}", rate);
     net_send_event(json);
@@ -259,6 +260,7 @@ static void audio_open(int rate)
 static void audio_close(void)
 {
     s_audio_rate = 0;
+    usb_call_audio(false);
     net_send_event("{\"t\":\"audio\",\"rate\":0}");
 }
 
