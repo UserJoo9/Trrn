@@ -89,6 +89,7 @@ class TrrnApplication : Application() {
         setUpChannels(engine)
         CallAudioBridge(this, engine.dartExecutor.binaryMessenger)
         BoardSerial(this, engine.dartExecutor.binaryMessenger)
+        BoardUsb(this, engine.dartExecutor.binaryMessenger)
         val ble = BleBeacon(
             this,
             onCommand = { command ->

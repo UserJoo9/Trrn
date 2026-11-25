@@ -65,4 +65,6 @@ dependencies {
     // Shizuku: runs the call-audio helper as the shell user, without root.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // The Trrn board on a USB OTG cable (its CP2102 serial bridge).
+    implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
 }

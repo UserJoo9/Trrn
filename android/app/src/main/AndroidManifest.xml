@@ -4,6 +4,7 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false"/>
     <!-- Trrn host (SIM phone): calls, SMS and the local network link -->
     <!-- Opens the dark call screen from the background during board calls. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -65,6 +66,14 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- The Trrn board plugged in over USB OTG: Android offers to open
+                 Trrn and remembers the permission ("always"). -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/board_usb" />
         </activity>
         <!-- Lets Shizuku hand its binder to Trrn (call audio without root). -->
         <provider

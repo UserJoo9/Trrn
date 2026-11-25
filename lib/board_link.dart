@@ -67,8 +67,49 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   void Function(Uint8List pcm16k)? onAudio;
 
   bool get found {
+    if (cableUp) return true;
     final seen = _lastBeacon ?? _lastEvent;
     return seen != null && DateTime.now().difference(seen).inSeconds < 10;
+  }
+
+  // ---- the board on a USB OTG cable (BoardUsb.kt / firmware bridge_usb.c) ----
+
+  static const _usbEvents = EventChannel('trrn/board_usb_events');
+  static const _usbMethods = MethodChannel('trrn/board_usb');
+
+  /// none, no_permission or open.
+  String usb = 'none';
+  DateTime? _lastUsbPacket;
+  StreamSubscription<Object?>? _usbSub;
+
+  /// The board answers on the cable: everything goes there, Wi-Fi unused.
+  bool get cableUp =>
+      usb == 'open' &&
+      _lastUsbPacket != null &&
+      DateTime.now().difference(_lastUsbPacket!).inSeconds < 8;
+
+  void _listenUsb() {
+    _usbSub ??= _usbEvents.receiveBroadcastStream().listen((e) {
+      if (e is Uint8List) {
+        final was = cableUp;
+        _lastUsbPacket = DateTime.now();
+        _onData(e);
+        if (!was) notifyListeners();
+      } else if (e is Map) {
+        usb = '${e['usb'] ?? 'none'}';
+        if (usb == 'open') {
+          // Say hello on the cable right away (the board answers with its status).
+          _usbMethods.invokeMethod('send', {
+            'data': Uint8List.fromList([0x48]),
+          });
+          Future<void>.delayed(
+            const Duration(milliseconds: 500),
+            () => command('STATUS'),
+          );
+        }
+        notifyListeners();
+      }
+    });
   }
 
   bool get callLinkReady => found && bluetooth == 'connected';
@@ -87,7 +128,11 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   int wifiErr = 0;
 
   /// How setup commands reach the board: wifi, bluetooth or none.
-  String get channel => found ? 'wifi' : (btPaired ? 'bluetooth' : 'none');
+  String get channel => cableUp
+      ? 'usb'
+      : found
+      ? 'wifi'
+      : (btPaired ? 'bluetooth' : 'none');
   bool get reachable => found || btPaired;
 
   Future<void> refreshBluetooth() async {
@@ -133,6 +178,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   Future<void> start() async {
     if (_sock != null) return;
     refreshBluetooth();
+    _listenUsb();
     try {
       _beacon = await RawDatagramSocket.bind(
         InternetAddress.anyIPv4,
@@ -197,9 +243,15 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   }
 
   void _onPacket(Datagram d) {
-    if (d.data.isEmpty) return;
-    final type = d.data[0];
-    final body = Uint8List.sublistView(d.data, 1);
+    // While the board is on the cable, ignore it on Wi-Fi.
+    if (cableUp) return;
+    _onData(d.data);
+  }
+
+  void _onData(Uint8List data) {
+    if (data.isEmpty) return;
+    final type = data[0];
+    final body = Uint8List.sublistView(data, 1);
     if (type == 0x41 || type == 0x53 || type == 0x52) {
       // 'A': call audio; 'S': the same after a 16-bit sequence number;
       // 'R': sequence number, this frame, then the previous frame again.
@@ -426,6 +478,10 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   }
 
   void _send(Uint8List data) {
+    if (usb == 'open') {
+      _usbMethods.invokeMethod('send', {'data': data});
+      if (cableUp) return;
+    }
     final to = address;
     if (to == null || _sock == null) return;
     if (_sock!.send(data, to, port) == 0) _txFail++;

@@ -105,7 +105,9 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                     color: board.found ? scheme.onPrimaryContainer : null,
                   ),
                   title: Text(
-                    board.found
+                    board.cableUp
+                        ? 'البوردة متوصلة بالكابل'
+                        : board.found
                         ? 'لقيت البوردة على الواي فاي'
                         : board.btPaired
                         ? 'بكلّم البوردة بالبلوتوث'
