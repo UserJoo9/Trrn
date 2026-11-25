@@ -57,6 +57,11 @@ void hfp_describe_state(char *out, size_t size)
              s_audio_rate, s_call_active, s_call_setup);
 }
 
+bool hfp_call_audio_open(void)
+{
+    return s_audio_rate != 0;
+}
+
 bool hfp_connected(void)
 {
     return s_slc_connected;

@@ -21,5 +21,6 @@ void app_main(void)
     net_start();
     hfp_start();
     serial_start();
+    ota_start();
     ESP_LOGI(TRRN_TAG, "Trrn bridge %s running", TRRN_FW_VERSION);
 }

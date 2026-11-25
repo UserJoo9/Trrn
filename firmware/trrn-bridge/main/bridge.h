@@ -7,13 +7,15 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.2.0"
+#define TRRN_FW_VERSION "1.3.0"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
 #define TRRN_AUDIO_PORT 47801
 /* UDP port the bridge broadcasts a beacon on, so the app can find it. */
 #define TRRN_BEACON_PORT 47802
+/* TCP port for firmware updates from the app (bridge_ota.c). */
+#define TRRN_OTA_PORT 47803
 
 /* Packet types (first byte of every UDP datagram). */
 #define TRRN_PKT_HELLO 'H'   /* app -> bridge: register as the audio peer */
@@ -32,6 +34,10 @@ void hfp_audio_from_peer(const uint8_t *pcm, size_t len);
 /* Writes the Bluetooth part of the status as JSON members (no braces). */
 void hfp_describe_state(char *out, size_t size);
 bool hfp_connected(void);
+bool hfp_call_audio_open(void);
+
+/* bridge_ota.c */
+void ota_start(void);
 
 /* bridge_net.c */
 void net_start(void);
