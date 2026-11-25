@@ -118,7 +118,20 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     });
   }
 
-  bool get callLinkReady => found && bluetooth == 'connected';
+  bool get callLinkReady {
+    final ready = found && bluetooth == 'connected';
+    if (ready) _readyAt = DateTime.now();
+    return ready;
+  }
+
+  DateTime? _readyAt;
+
+  /// Ready now or a moment ago: a board that restarts mid-call is back in a
+  /// few seconds, so the call is not taken off it (and the dark screen not
+  /// dropped) for that.
+  bool get callLinkRecent =>
+      callLinkReady ||
+      (_readyAt != null && DateTime.now().difference(_readyAt!).inSeconds < 20);
 
   // ---- setup over Bluetooth (BoardSerial.kt / firmware bridge_spp.c) ----
 
@@ -298,6 +311,15 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   void _onEvent(Map<String, Object?> e) {
     switch (e['t']) {
       case 'status':
+        final up = (e['up'] as num?)?.toInt();
+        if (up != null && (_lastUp == null || up < _lastUp!)) {
+          // First status, or the board restarted: say why.
+          debugPrint(
+            '[TrrnBoard] board ${e['fw']} up ${up}s, last reset reason ${e['reset']}, '
+            'heap ${e['heap'] ?? '?'}',
+          );
+        }
+        _lastUp = up;
         firmware = '${e['fw'] ?? firmware}';
         wifi = '${e['wifi'] ?? wifi}';
         ip = '${e['ip'] ?? ip}';
@@ -428,6 +450,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   Uint8List? _prevTx;
   Uint8List? _held;
   int _rxFixed = 0;
+  int? _lastUp;
 
   // ---- counters, logged every 5 s during a call ([TrrnBoard] in logcat) ----
 
@@ -454,6 +477,12 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     var missed = 0;
     if (expected != null) {
       final diff = ((seq - expected + 0x8000) & 0xffff) - 0x8000;
+      if (diff < -50) {
+        // The board restarted (its numbering began again): follow it.
+        debugPrint('[TrrnBoard] board sequence restarted ($expected -> $seq)');
+        _nextSeq = (seq + 1) & 0xffff;
+        return 0;
+      }
       if (diff < 0) {
         _rxLate++;
         return -1;

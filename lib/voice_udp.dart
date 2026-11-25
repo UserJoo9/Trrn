@@ -103,6 +103,11 @@ class VoiceCounters {
     final next = _next;
     if (next != null) {
       final d = seq - next;
+      if (d < -50) {
+        // The other side started again (new socket or restart): follow it.
+        _next = seq + 1;
+        return true;
+      }
       if (d < 0) {
         late++;
         return false;

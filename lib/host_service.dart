@@ -57,7 +57,15 @@ class HostService extends ChangeNotifier {
   void _wireBoard() {
     if (_boardWired) return;
     _boardWired = true;
+    var wasReady = false;
     board.addListener(() {
+      // The board came back during a call (it restarted): send the call's
+      // audio to it again.
+      final ready = board.callLinkReady;
+      if (ready && !wasReady && audioMethod == 'board' && audioStreaming) {
+        _route(true);
+      }
+      wasReady = ready;
       notifyListeners();
       for (final ws in _clients.toList()) {
         _sendAudio(ws);
@@ -815,7 +823,7 @@ class HostService extends ChangeNotifier {
         _clients.isNotEmpty &&
         (audioMethod == 'shizuku' ||
             audioMethod == 'root' ||
-            (audioMethod == 'board' && board.callLinkReady));
+            (audioMethod == 'board' && board.callLinkRecent));
     if (want && !audioStreaming && audioMethod == 'board') {
       // The board carries the call both ways: send the call to it over
       // Bluetooth, so this phone stays silent.
