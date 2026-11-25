@@ -379,12 +379,15 @@ final class VoiceEngine {
 
   private var channel: FlutterMethodChannel?
   private var engine: AVAudioEngine?
-  private var player: AVAudioPlayerNode?
+  private var player: AVAudioSourceNode?
+  private let jitter = JitterBuffer()
+  private var statsTimer: Timer?
+  private var micSent = 0
+  private var micPeak: Int16 = 0
   private var converter: AVAudioConverter?
   private let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
   private let micFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
   private var pending = Data()
-  private var queued = 0
   private var wanted = false
   private var sessionActive = false
   private var captureMic = false
@@ -451,7 +454,17 @@ final class VoiceEngine {
       }
     }
     let engine = AVAudioEngine()
-    let player = AVAudioPlayerNode()
+    // The other person's voice is pulled from the jitter buffer at the
+    // hardware's pace, so network bursts and gaps do not reach the speaker.
+    let buffer = jitter
+    buffer.reset()
+    let player = AVAudioSourceNode(format: playFormat) { _, _, frameCount, audioBufferList in
+      let list = UnsafeMutableAudioBufferListPointer(audioBufferList)
+      if let data = list.first?.mData {
+        buffer.pull(data.assumingMemoryBound(to: Float.self), count: Int(frameCount))
+      }
+      return noErr
+    }
     engine.attach(player)
     engine.connect(player, to: engine.mainMixerNode, format: playFormat)
 
@@ -492,7 +505,6 @@ final class VoiceEngine {
     }
     do {
       try engine.start()
-      player.play()
       self.engine = engine
       self.player = player
       print("[TrrnVoice] engine running=\(engine.isRunning), mic=\(inputFormat != nil), output \(engine.outputNode.outputFormat(forBus: 0)), route \(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue))")
@@ -530,13 +542,13 @@ final class VoiceEngine {
     configObserver = nil
     guard let engine else { return }
     if converter != nil { engine.inputNode.removeTap(onBus: 0) }
-    player?.stop()
     engine.stop()
+    statsTimer?.invalidate()
+    statsTimer = nil
     self.engine = nil
     player = nil
     converter = nil
     pending.removeAll()
-    queued = 0
   }
 
   private func capture(_ buffer: AVAudioPCMBuffer) {
@@ -559,9 +571,15 @@ final class VoiceEngine {
     pending.append(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
     captured += 1
     if captured % 250 == 0 { print("[TrrnVoice] mic buffers: \(captured)") }
+    for i in 0..<Int(out.frameLength) {
+      let v = samples[0][i]
+      let a = v == Int16.min ? Int16.max : abs(v)
+      if a > micPeak { micPeak = a }
+    }
     while pending.count >= VoiceEngine.frameBytes {
       let frame = pending.prefix(VoiceEngine.frameBytes)
       pending.removeFirst(VoiceEngine.frameBytes)
+      micSent += 1
       let data = FlutterStandardTypedData(bytes: Data(frame))
       DispatchQueue.main.async { [weak self] in
         self?.channel?.invokeMethod("mic", arguments: data)
@@ -571,29 +589,155 @@ final class VoiceEngine {
 
   private func play(_ data: Data) {
     played += 1
-    if played % 250 == 0 {
-      print("[TrrnVoice] downlink frames received: \(played), running=\(engine?.isRunning ?? false), playing=\(player?.isPlaying ?? false), queued=\(queued), mic=\(captured)")
-    }
-    guard let player, let engine else { return }
+    guard let engine else { return }
     if !engine.isRunning {
       // Stopped underneath us (interruption, route change): start again.
       restart()
       return
     }
-    // Keep latency low: if the network delivered a burst, drop the excess.
-    if queued > 8 { return }
+    jitter.push(data)
+    if statsTimer == nil {
+      statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        self?.logStats()
+      }
+    }
+  }
+
+  /// Every 5 s during a call ([TrrnVoice] in the console): what the jitter
+  /// buffer saw, and what the microphone sent.
+  private func logStats() {
+    let s = jitter.takeStats()
+    print("[TrrnVoice] 5s: rx \(s.frames) frames, max gap \(s.maxGapMs)ms, underruns \(s.underruns), concealed \(s.concealMs)ms, silence \(s.silenceMs)ms, dropped \(s.droppedMs)ms, depth \(s.depthMs)ms, target \(s.targetMs)ms; mic sent \(micSent) frames, peak \(micPeak)")
+    micSent = 0
+    micPeak = 0
+  }
+}
+
+/// Audio from the network waits here until it has the target delay, then
+/// plays at the hardware's pace. A gap is covered by repeating the last 20 ms
+/// more quietly each time, then silence; the target follows how bursty the
+/// network is (60-200 ms). 16 kHz mono PCM16 in, Float out.
+final class JitterBuffer {
+  private let lock = NSLock()
+  private let rate = 16
+  private var ring = [Int16](repeating: 0, count: 16000)
+  private var head = 0
+  private var fill = 0
+  private var playing = false
+  private var targetMs = 80
+  private var last = [Float](repeating: 0, count: 320)
+  private var lastPos = 0
+  private var concealed = 0
+  private var lastArrival: CFTimeInterval = 0
+  private var windowStart: CFTimeInterval = 0
+  private var windowMaxGap = 0
+  private var dry = false
+  private var concealSamples = 0
+  private var silenceSamples = 0
+
+  struct Stats { var frames = 0, maxGapMs = 0, underruns = 0, concealMs = 0, silenceMs = 0, droppedMs = 0, depthMs = 0, targetMs = 0 }
+  private var stats = Stats()
+
+  func reset() {
+    lock.lock(); defer { lock.unlock() }
+    head = 0; fill = 0; playing = false; concealed = 0; lastArrival = 0; dry = false
+    for i in 0..<last.count { last[i] = 0 }
+  }
+
+  func push(_ data: Data) {
+    let now = CACurrentMediaTime()
+    lock.lock(); defer { lock.unlock() }
+    stats.frames += 1
+    if lastArrival > 0 {
+      let gap = Int((now - lastArrival) * 1000)
+      stats.maxGapMs = max(stats.maxGapMs, gap)
+      windowMaxGap = max(windowMaxGap, gap)
+    }
+    lastArrival = now
+    if now - windowStart > 2 {
+      // Grow at once, shrink slowly.
+      let t = min(200, max(60, windowMaxGap + 20))
+      targetMs = t > targetMs ? t : (targetMs * 7 + t) / 8
+      windowStart = now
+      windowMaxGap = 0
+    }
     let count = data.count / 2
-    guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(count)) else { return }
-    buffer.frameLength = AVAudioFrameCount(count)
-    let dst = buffer.floatChannelData![0]
+    // Too much delay built up: drop the oldest, back to the target.
+    let limit = (targetMs + 150) * rate
+    if fill + count > limit {
+      let drop = min(fill, fill + count - targetMs * rate)
+      head = (head + drop) % ring.count
+      fill -= drop
+      stats.droppedMs += drop / rate
+    }
     data.withUnsafeBytes { raw in
       let src = raw.bindMemory(to: Int16.self)
-      for i in 0..<count { dst[i] = Float(Int16(littleEndian: src[i])) / 32768 }
+      var tail = (head + fill) % ring.count
+      for i in 0..<count where fill < ring.count {
+        ring[tail] = Int16(littleEndian: src[i])
+        tail = (tail + 1) % ring.count
+        fill += 1
+      }
     }
-    queued += 1
-    player.scheduleBuffer(buffer) { [weak self] in
-      DispatchQueue.main.async { self?.queued -= 1 }
+  }
+
+  func pull(_ out: UnsafeMutablePointer<Float>, count: Int) {
+    lock.lock(); defer { lock.unlock() }
+    if !playing && fill >= targetMs * rate { playing = true }
+    var i = 0
+    if playing {
+      while i < count && fill > 0 {
+        let v = Float(ring[head]) / 32768
+        out[i] = v
+        last[lastPos] = v
+        lastPos = (lastPos + 1) % last.count
+        head = (head + 1) % ring.count
+        fill -= 1
+        i += 1
+      }
+      if i > 0 { concealed = 0 }
+      if i < count {
+        // Ran dry: wait for the target delay again before playing.
+        playing = false
+        dry = true
+        stats.underruns += 1
+      }
     }
+    var concealedNow = 0
+    var silentNow = 0
+    while i < count {
+      // Up to 80 ms of the last 20 ms, halving each time; then silence.
+      if concealed < 4 * last.count {
+        let gain = Float(1) / Float(1 << (concealed / last.count + 1))
+        out[i] = last[(lastPos + concealed) % last.count] * gain
+        concealed += 1
+        concealedNow += 1
+      } else {
+        out[i] = 0
+        silentNow += 1
+      }
+      i += 1
+    }
+    // Count only gaps in a running call, not the wait before it starts. The
+    // render asks for 48 kHz-based sizes converted to 16 kHz, so samples/16 = ms.
+    if dry {
+      concealSamples += concealedNow
+      silenceSamples += silentNow
+      stats.concealMs = concealSamples / rate
+      stats.silenceMs = silenceSamples / rate
+    }
+    if playing { dry = false }
+  }
+
+  func takeStats() -> Stats {
+    lock.lock(); defer { lock.unlock() }
+    var s = stats
+    s.depthMs = fill / rate
+    s.targetMs = targetMs
+    stats = Stats()
+    concealSamples = 0
+    silenceSamples = 0
+    return s
   }
 }
 

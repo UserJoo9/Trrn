@@ -127,9 +127,17 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     if (d.data.isEmpty) return;
     final type = d.data[0];
     final body = Uint8List.sublistView(d.data, 1);
-    if (type == 0x41) {
-      // 'A': call audio.
-      onAudio?.call(audioRate == 8000 ? _upsample(body) : body);
+    if (type == 0x41 || type == 0x53) {
+      // 'A': call audio; 'S': the same after a 16-bit sequence number.
+      var pcm = body;
+      if (type == 0x53) {
+        if (body.length < 2) return;
+        if (!_countRx(body[0] | (body[1] << 8))) return;
+        pcm = Uint8List.sublistView(body, 2);
+      } else {
+        _countRx(null);
+      }
+      onAudio?.call(audioRate == 8000 ? _upsample(pcm) : pcm);
     } else if (type == 0x45) {
       // 'E': event.
       _lastEvent = DateTime.now();
@@ -155,6 +163,10 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         audioRate = (e['rate'] as num?)?.toInt() ?? 0;
       case 'reply':
         lastReply = '${e['text'] ?? ''}';
+      case 'stats':
+        // The board's own counters, every 2 s during a call.
+        debugPrint('[TrrnBoard] board ${jsonEncode(e)}');
+        return;
     }
     notifyListeners();
   }
@@ -167,12 +179,73 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   /// Sends 16 kHz microphone audio into the call (converted to the link's rate).
   void sendAudio(Uint8List pcm16k) {
     if (audioRate == 0) return;
+    final now = _clock.elapsedMicroseconds;
+    if (_lastTx != 0) {
+      final gap = (now - _lastTx) ~/ 1000;
+      if (gap > _txMaxGap) _txMaxGap = gap;
+    }
+    _lastTx = now;
+    _txPkts++;
     final pcm = audioRate == 8000 ? _downsample(pcm16k) : pcm16k;
+    final seq = _txSeq++ & 0xffff;
     _send(
-      Uint8List(pcm.length + 1)
-        ..[0] = 0x41
-        ..setRange(1, pcm.length + 1, pcm),
+      Uint8List(pcm.length + 3)
+        ..[0] = 0x53
+        ..[1] = seq & 0xff
+        ..[2] = seq >> 8
+        ..setRange(3, pcm.length + 3, pcm),
     );
+  }
+
+  // ---- counters, logged every 5 s during a call ([TrrnBoard] in logcat) ----
+
+  final Stopwatch _clock = Stopwatch()..start();
+  int _txSeq = 0;
+  int _rxPkts = 0, _rxLost = 0, _rxLate = 0, _rxMaxGap = 0, _lastRx = 0;
+  int _txPkts = 0, _txMaxGap = 0, _lastTx = 0;
+  int? _nextSeq;
+  Timer? _statsTimer;
+
+  /// Counts a packet from the board; false for a late (out of order) one.
+  bool _countRx(int? seq) {
+    final now = _clock.elapsedMicroseconds;
+    if (_lastRx != 0) {
+      final gap = (now - _lastRx) ~/ 1000;
+      if (gap > _rxMaxGap) _rxMaxGap = gap;
+    }
+    _lastRx = now;
+    _rxPkts++;
+    _statsTimer ??= Timer.periodic(const Duration(seconds: 5), (_) => _logStats());
+    if (seq == null) return true;
+    final expected = _nextSeq;
+    if (expected != null) {
+      final diff = ((seq - expected + 0x8000) & 0xffff) - 0x8000;
+      if (diff < 0) {
+        _rxLate++;
+        return false;
+      }
+      _rxLost += diff;
+    }
+    _nextSeq = (seq + 1) & 0xffff;
+    return true;
+  }
+
+  void _logStats() {
+    final lossPct = _rxPkts + _rxLost == 0
+        ? 0
+        : (100 * _rxLost / (_rxPkts + _rxLost)).toStringAsFixed(1);
+    debugPrint(
+      '[TrrnBoard] 5s: from board $_rxPkts pkts, lost $_rxLost ($lossPct%), '
+      'late $_rxLate, max gap ${_rxMaxGap}ms; to board (mic) $_txPkts pkts, '
+      'max gap ${_txMaxGap}ms; rate $audioRate',
+    );
+    if (_rxPkts == 0 && _txPkts == 0) {
+      _statsTimer?.cancel();
+      _statsTimer = null;
+      _nextSeq = null;
+      _lastRx = _lastTx = 0;
+    }
+    _rxPkts = _rxLost = _rxLate = _rxMaxGap = _txPkts = _txMaxGap = 0;
   }
 
   void _send(Uint8List data) {
