@@ -305,7 +305,20 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     _lastTx = now;
     _txPkts++;
     _txSinceStats++;
-    final pcm = audioRate == 8000 ? _downsample(pcm16k) : pcm16k;
+    var pcm = audioRate == 8000 ? _downsample(pcm16k) : pcm16k;
+    if (_firmwareAtLeast(1, 7)) {
+      // Two 20 ms frames per packet: half the Wi-Fi packets for the board,
+      // whose radio is shared with the Bluetooth call.
+      final held = _held;
+      if (held == null) {
+        _held = Uint8List.fromList(pcm);
+        return;
+      }
+      _held = null;
+      pcm = Uint8List(held.length + pcm.length)
+        ..setRange(0, held.length, held)
+        ..setRange(held.length, held.length + pcm.length, pcm);
+    }
     if (_boardHasRed) {
       // Each packet also carries the previous frame, so the board can fill
       // in a single lost packet.
@@ -352,6 +365,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   // 1.4 only: from 1.5 the board turns redundancy off (it costs Wi-Fi airtime).
   bool get _boardHasRed => firmware.startsWith('1.4.');
   Uint8List? _prevTx;
+  Uint8List? _held;
   int _rxFixed = 0;
 
   // ---- counters, logged every 5 s during a call ([TrrnBoard] in logcat) ----
