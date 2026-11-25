@@ -16,6 +16,7 @@
 #include "esp_gap_bt_api.h"
 #include "esp_hf_client_api.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -264,6 +265,9 @@ static void audio_open(int rate)
     if (!s_jb) {
         s_jb = malloc(JB_BYTES);
     }
+    if (!s_jb) {
+        ESP_LOGE(TRRN_TAG, "no memory for the jitter buffer: no audio into the call");
+    }
     s_last_len = 0;
     memset(&s_st, 0, sizeof(s_st));
     net_reset_stats();
@@ -293,14 +297,15 @@ static void stats_task(void *arg)
         char net[200];
         int max_gap = net_stats_json(net, sizeof(net));
         adapt_target(max_gap);
-        char json[440];
+        char json[480];
         snprintf(json, sizeof(json),
                  "{\"t\":\"stats\",\"rate\":%d,\"sco_in\":%" PRIu32 ",\"sco_out\":%" PRIu32 ",\"real\":%" PRIu32
                  ",\"conceal\":%" PRIu32 ",\"silence\":%" PRIu32 ",\"under\":%" PRIu32 ",\"drop\":%" PRIu32
-                 ",\"jb_ms\":%d,\"target_ms\":%d,\"peak_in\":%d,\"peak_out\":%d,\"usb\":%d,\"usb_bad\":%" PRIu32 ",%s}",
+                 ",\"jb_ms\":%d,\"target_ms\":%d,\"peak_in\":%d,\"peak_out\":%d,\"usb\":%d,\"usb_bad\":%" PRIu32 ",\"jb_ok\":%d,\"heap\":%u,%s}",
                  s_audio_rate, s_st.sco_in, s_st.sco_out, s_st.out_real, s_st.out_conceal, s_st.out_silence,
                  s_st.underruns, s_st.overflow_drop, (int)(s_jb_fill / bytes_per_ms()), s_target_ms, s_st.peak_in,
-                 s_st.peak_out, usb_active(), usb_take_bad(), net);
+                 s_st.peak_out, usb_active(), usb_take_bad(), s_jb != NULL,
+                 (unsigned)esp_get_free_heap_size(), net);
         ESP_LOGI(TRRN_TAG, "%s", json);
         net_send_event(json);
         memset(&s_st, 0, sizeof(s_st));
@@ -474,6 +479,10 @@ void hfp_start(void)
     };
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
 
+    /* The jitter buffer is needed for every call: take it now, while the
+     * heap is still free (1.9.0 allocated it at call time and, with larger
+     * serial buffers, got nothing: the far end heard silence). */
+    s_jb = malloc(JB_BYTES);
     ESP_ERROR_CHECK(esp_hf_client_register_callback(hf_client_cb));
     ESP_ERROR_CHECK(esp_hf_client_init());
     spp_start();

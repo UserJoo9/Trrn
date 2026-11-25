@@ -207,7 +207,7 @@ static bool install(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
     uart_driver_delete(USB_UART);
-    if (uart_driver_install(USB_UART, 16384, 8192, 0, NULL, 0) != ESP_OK) {
+    if (uart_driver_install(USB_UART, 8192, 4096, 0, NULL, 0) != ESP_OK) {
         ESP_LOGW(TRRN_TAG, "USB cable link unavailable");
         return false;
     }
