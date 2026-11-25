@@ -25,7 +25,12 @@
 #include "bridge.h"
 
 /* Max audio payload per datagram: 20 ms of 16 kHz PCM16 = 640 bytes. */
-#define AUDIO_CHUNK 640
+/* Largest audio payload per datagram: 40 ms of 16 kHz PCM16. The bridge
+ * sends 40 ms per packet by default (25 packets/s instead of 50): the radio
+ * is shared with the Bluetooth call, and every packet costs airtime no
+ * matter how small. "FRAME:20" goes back to 20 ms. */
+#define AUDIO_CHUNK 1280
+static size_t s_chunk = AUDIO_CHUNK;
 
 static int s_sock = -1;
 static struct sockaddr_in s_peer_addr;
@@ -91,14 +96,14 @@ static void sender_task(void *arg)
     size_t fill = 0;
     while (true) {
         size_t got = 0;
-        uint8_t *data = xRingbufferReceiveUpTo(s_up_rb, &got, pdMS_TO_TICKS(100), AUDIO_CHUNK - fill);
+        uint8_t *data = xRingbufferReceiveUpTo(s_up_rb, &got, pdMS_TO_TICKS(100), s_chunk - fill);
         if (!data) {
             continue;
         }
         memcpy(pkt + 3 + fill, data, got);
         vRingbufferReturnItem(s_up_rb, data);
         fill += got;
-        if (fill == AUDIO_CHUNK) {
+        if (fill >= s_chunk) {
             pkt[0] = s_redundant ? TRRN_PKT_AUDIO_RED : TRRN_PKT_AUDIO_SEQ;
             pkt[1] = s_tx_seq & 0xff;
             pkt[2] = s_tx_seq >> 8;
@@ -106,10 +111,10 @@ static void sender_task(void *arg)
             if (!have_prev) {
                 memset(prev, 0, sizeof(prev));
             }
-            memcpy(pkt + 3 + AUDIO_CHUNK, prev, AUDIO_CHUNK);
-            memcpy(prev, pkt + 3, AUDIO_CHUNK);
+            memcpy(pkt + 3 + s_chunk, prev, s_chunk);
+            memcpy(prev, pkt + 3, s_chunk);
             have_prev = true;
-            send_raw(pkt, s_redundant ? sizeof(pkt) : 3 + AUDIO_CHUNK);
+            send_raw(pkt, 3 + (s_redundant ? 2 * s_chunk : s_chunk));
             s_ns.tx_pkts++;
             fill = 0;
         }
@@ -210,6 +215,9 @@ const char *net_tune(const char *cmd)
         err = set_ps(WIFI_PS_MIN_MODEM);
     } else if (strcmp(cmd, "PS:MAX") == 0) {
         err = set_ps(WIFI_PS_MAX_MODEM);
+    } else if (strcmp(cmd, "FRAME:20") == 0 || strcmp(cmd, "FRAME:40") == 0) {
+        s_chunk = cmd[6] == '2' ? 640 : 1280;
+        err = ESP_OK;
     } else if (strcmp(cmd, "RED:1") == 0 || strcmp(cmd, "RED:0") == 0) {
         s_redundant = cmd[4] == '1';
         err = ESP_OK;
@@ -377,7 +385,7 @@ static void udp_task(void *arg)
     bind(s_sock, (struct sockaddr *)&addr, sizeof(addr));
     ESP_LOGI(TRRN_TAG, "listening on UDP %d", TRRN_AUDIO_PORT);
 
-    static uint8_t buf[1 + 1500];
+    static uint8_t buf[1 + 2600];
     while (true) {
         struct sockaddr_in from;
         socklen_t from_len = sizeof(from);

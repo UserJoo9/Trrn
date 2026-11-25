@@ -53,7 +53,7 @@ void bridge_command(const char *cmd, char *reply, size_t size)
         xTaskCreate(restart_later, "trrn_restart", 2048, NULL, 5, NULL);
     } else if (strcmp(cmd, "SCAN") == 0) {
         net_scan_json(reply, size);
-    } else if (strncmp(cmd, "PS:", 3) == 0 || strncmp(cmd, "COEX:", 5) == 0 || strncmp(cmd, "RED:", 4) == 0) {
+    } else if (strncmp(cmd, "PS:", 3) == 0 || strncmp(cmd, "COEX:", 5) == 0 || strncmp(cmd, "RED:", 4) == 0 || strncmp(cmd, "FRAME:", 6) == 0) {
         strlcpy(reply, net_tune(cmd), size);
     } else if (strcmp(cmd, "REBOOT") == 0) {
         xTaskCreate(restart_later, "trrn_restart", 2048, NULL, 5, NULL);
