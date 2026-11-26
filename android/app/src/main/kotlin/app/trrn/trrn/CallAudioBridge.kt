@@ -444,27 +444,50 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
 
     fun stop() {
         uplinkReady = false
-        if (helperOut != null) {
-            command('m')
-            command('Q')
-        }
-        restoreVoiceVolume()
-        CallOverlayActivity.close()
+        val out = helperOut
+        val proc = rootProcess
+        val conn = shizukuConnection
+        val args = shizukuArgs
+        helperOut = null
         helper = null
         streaming = false
-        helperOut = null
-        try { server?.close() } catch (_: Exception) {}
-        server = null
-        shizukuConnection?.let { connection ->
-            try {
-                shizukuArgs?.let { Shizuku.unbindUserService(it, connection, true) }
-            } catch (_: Exception) {
-            }
-        }
         shizukuConnection = null
         shizukuArgs = null
-        rootProcess?.destroy()
         rootProcess = null
+        restoreVoiceVolume()
+        CallOverlayActivity.close()
+        try { server?.close() } catch (_: Exception) {}
+        server = null
+        if (out != null) {
+            writer.execute {
+                try {
+                    out.write('m'.code)
+                    out.write('Q'.code)
+                    out.flush()
+                    out.close()
+                } catch (_: Exception) {
+                }
+                if (proc != null) {
+                    try {
+                        if (!proc.waitFor(250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            proc.destroy()
+                        }
+                    } catch (_: Exception) {
+                        proc.destroy()
+                    }
+                }
+                if (conn != null && args != null) {
+                    main.post {
+                        try { Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
+                    }
+                }
+            }
+        } else {
+            if (conn != null && args != null) {
+                try { Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
+            }
+            proc?.destroy()
+        }
     }
 
     /**
