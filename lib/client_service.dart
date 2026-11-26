@@ -93,6 +93,8 @@ class ClientService extends ChangeNotifier {
   String audioMethod = 'none';
   String audioShizuku = 'not_installed';
   bool audioRoot = false;
+  bool audioRootGranted = false;
+  bool audioRootTelephonyTx = false;
   bool audioStreaming = false;
 
   /// Whether the SIM phone can put this phone's voice into the call.
@@ -315,6 +317,8 @@ class ClientService extends ChangeNotifier {
         audioMethod = '${msg['method'] ?? 'none'}';
         audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
         audioRoot = msg['root'] == true;
+        audioRootGranted = msg['rootGranted'] == true;
+        audioRootTelephonyTx = msg['rootTelephonyTx'] == true;
         audioStreaming = msg['streaming'] == true;
         audioUplink = msg['uplink'] == true;
         _voicePort = (msg['udp'] as num?)?.toInt() ?? TrrnProtocol.voicePort;

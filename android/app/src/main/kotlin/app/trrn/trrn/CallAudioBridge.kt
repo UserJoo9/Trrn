@@ -19,6 +19,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
+import java.util.concurrent.Executors
 import rikka.shizuku.Shizuku
 
 /**
@@ -33,6 +34,8 @@ import rikka.shizuku.Shizuku
  */
 class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) {
     private val main = Handler(Looper.getMainLooper())
+    private val writer = Executors.newSingleThreadExecutor()
+    private val audioChannel = MethodChannel(messenger, "trrn/audio")
     private var frames: EventChannel.EventSink? = null
 
     private var server: ServerSocket? = null
@@ -41,17 +44,31 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     private var shizukuConnection: ServiceConnection? = null
     private var shizukuArgs: Shizuku.UserServiceArgs? = null
     @Volatile private var streaming = false
+    @Volatile private var uplinkReady = false
+    @Volatile private var rootGranted = false
+    @Volatile private var rootTelephonyTx = false
 
     init {
         EventChannel(messenger, "trrn/audio_frames").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink?) { frames = sink }
             override fun onCancel(arguments: Any?) { frames = null }
         })
-        MethodChannel(messenger, "trrn/audio").setMethodCallHandler { call, result ->
+        audioChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "status" -> result.success(status())
                 "requestShizuku" -> {
                     requestShizuku()
+                    result.success(null)
+                }
+                "probeRoot" -> {
+                    Thread({
+                        val info = probeRoot()
+                        main.post { result.success(info) }
+                    }, "trrn-root-probe").start()
+                }
+                "uplink" -> {
+                    val data = call.argument<ByteArray>("data")
+                    if (data != null && uplinkReady) sendUplink(data)
                     result.success(null)
                 }
                 "start" -> result.success(
@@ -110,8 +127,52 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     private fun status(): Map<String, Any> = mapOf(
         "shizuku" to shizukuState(),
         "root" to rootAvailable(),
+        "rootGranted" to rootGranted,
+        "rootTelephonyTx" to rootTelephonyTx,
+        "uplink" to uplinkReady,
         "streaming" to streaming,
     )
+
+    private fun probeRoot(): Map<String, Any> {
+        if (!rootAvailable()) {
+            rootGranted = false
+            rootTelephonyTx = false
+            return mapOf("ok" to false, "error" to "no_su")
+        }
+        return try {
+            val apk = context.applicationInfo.sourceDir
+            val cmd = "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioProbe ${context.packageName}"
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val out = proc.inputStream.bufferedReader().readText()
+            val err = proc.errorStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            val kv = out.lines()
+                .mapNotNull { line ->
+                    val i = line.indexOf('=')
+                    if (i > 0) line.substring(0, i) to line.substring(i + 1) else null
+                }
+                .toMap()
+            val uid = kv["uid"]?.toIntOrNull() ?: -1
+            val ok = code == 0 && uid == 0
+            val tx = kv["telephony_tx"] == "1"
+            rootGranted = ok
+            rootTelephonyTx = tx
+            Log.i(TAG, "root probe ok=$ok uid=$uid tx=$tx out=${kv["outputs"]} pcm=${kv["pcm"]} err=${err.take(200)}")
+            mapOf(
+                "ok" to ok,
+                "uid" to uid,
+                "telephonyTx" to tx,
+                "outputs" to (kv["outputs"] ?: ""),
+                "pcm" to (kv["pcm"] ?: ""),
+                "error" to if (ok) "" else err.ifBlank { "exit $code" },
+            )
+        } catch (e: Exception) {
+            rootGranted = false
+            rootTelephonyTx = false
+            Log.w(TAG, "root probe failed: $e")
+            mapOf("ok" to false, "error" to (e.message ?: "failed"))
+        }
+    }
 
     private fun requestShizuku() {
         try {
@@ -272,6 +333,15 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         }
         if (!Settings.canDrawOverlays(context) && shizukuState() == "ready") {
             runShizuku(arrayOf("sh", "-c", "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")) { open() }
+        } else if (!Settings.canDrawOverlays(context) && method == "root") {
+            Thread({
+                try {
+                    Runtime.getRuntime().exec(
+                        arrayOf("su", "-c", "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+                    ).waitFor()
+                } catch (_: Exception) {}
+                main.post { open() }
+            }, "trrn-overlay-perm").start()
         } else {
             open()
         }
@@ -281,9 +351,17 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
 
     private fun startRoot(port: Int, token: String): Boolean = try {
         val apk = context.applicationInfo.sourceDir
-        rootProcess = Runtime.getRuntime().exec(
+        val proc = Runtime.getRuntime().exec(
             arrayOf("su", "-c", "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioMain $port $token")
         )
+        rootProcess = proc
+        Thread({
+            try {
+                proc.errorStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) Log.w(TAG, "root helper: $line")
+                }
+            } catch (_: Exception) {}
+        }, "trrn-root-stderr").start()
         true
     } catch (e: Exception) {
         Log.w(TAG, "root start failed: $e")
@@ -302,16 +380,25 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 if (c == -1 || c == '\n'.code) break
                 hello.append(c.toChar())
             }
-            if (hello.toString() != token) {
+            val parts = hello.toString().split("|")
+            if (parts.firstOrNull() != token) {
                 client.close()
                 return
+            }
+            uplinkReady = parts.any { it == "uplink=1" }
+            if (method == "root") {
+                rootGranted = true
+                if (uplinkReady) rootTelephonyTx = true
+            }
+            main.post {
+                audioChannel.invokeMethod("state", mapOf("uplink" to uplinkReady))
             }
             helperOut = client.getOutputStream()
             if (quietPhone) {
                 command('M')
                 showOverlay()
             }
-            Log.i(TAG, "helper connected, streaming downlink")
+            Log.i(TAG, "helper connected (uplink=$uplinkReady), streaming downlink")
             val frame = ByteArray(CallAudioCapture.FRAME_BYTES)
             var received = 0
             while (streaming) {
@@ -328,14 +415,35 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     }
 
     private fun command(c: Char) {
-        try {
-            helperOut?.write(c.code)
-            helperOut?.flush()
-        } catch (_: Exception) {
+        val out = helperOut ?: return
+        writer.execute {
+            try {
+                out.write(c.code)
+                out.flush()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun sendUplink(pcm: ByteArray) {
+        if (pcm.isEmpty() || pcm.size > 4096) return
+        val out = helperOut ?: return
+        val packet = ByteArray(3 + pcm.size)
+        packet[0] = 'U'.code.toByte()
+        packet[1] = (pcm.size and 0xff).toByte()
+        packet[2] = (pcm.size shr 8).toByte()
+        System.arraycopy(pcm, 0, packet, 3, pcm.size)
+        writer.execute {
+            try {
+                out.write(packet)
+                out.flush()
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun stop() {
+        uplinkReady = false
         if (helperOut != null) {
             command('m')
             command('Q')

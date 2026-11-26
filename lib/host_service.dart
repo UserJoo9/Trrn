@@ -95,12 +95,16 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  /// How call audio reaches the other phone: none, shizuku, root or board.
-  String audioMethod = 'shizuku';
+  /// How call audio reaches the other phone: root, shizuku, board or none.
+  String audioMethod = 'root';
 
   /// shizuku: ready, no_permission, not_running, not_installed or too_old.
   String shizukuState = 'not_installed';
   bool rootAvailable = false;
+  bool rootGranted = false;
+  bool rootTelephonyTx = false;
+  bool probingRoot = false;
+  bool _audioUplinkReady = false;
   bool audioStreaming = false;
   StreamSubscription<Object?>? _audioSub;
 
@@ -158,8 +162,21 @@ class HostService extends ChangeNotifier {
       await _methods.invokeMethod('startService');
 
       _nativeEvents = _events.receiveBroadcastStream().listen(_onNativeEvent);
-      audioMethod = prefs.getString('audio_method') ?? 'shizuku';
+      _audio.setMethodCallHandler((call) async {
+        if (call.method == 'state' && call.arguments is Map) {
+          final uplink = call.arguments['uplink'] == true;
+          if (uplink != _audioUplinkReady) {
+            _audioUplinkReady = uplink;
+            _log(uplink ? 'الصوت: الاتجاهين شغال (Telephony TX)' : 'الصوت: استماع فقط (بدون Telephony TX)');
+            notifyListeners();
+            for (final ws in _clients.toList()) {
+              _sendAudio(ws);
+            }
+          }
+        }
+      });
       await refreshAudioStatus();
+      audioMethod = prefs.getString('audio_method') ?? (rootAvailable ? 'root' : 'shizuku');
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
       await _startBle();
       _wireBoard();
@@ -318,13 +335,15 @@ class HostService extends ChangeNotifier {
         // they go into the call; other methods cannot carry them.
         if (frame is List<int>) {
           if (authed &&
-              audioMethod == 'board' &&
               audioStreaming &&
               frame.isNotEmpty &&
               frame[0] == TrrnProtocol.audioUplink) {
-            board.sendAudio(
-              Uint8List.sublistView(Uint8List.fromList(frame), 1),
-            );
+            final pcm = Uint8List.sublistView(Uint8List.fromList(frame), 1);
+            if (audioMethod == 'board') {
+              board.sendAudio(pcm);
+            } else if (audioMethod == 'root' && _audioUplinkReady) {
+              _audio.invokeMethod('uplink', {'data': pcm});
+            }
           }
           return;
         }
@@ -728,12 +747,46 @@ class HostService extends ChangeNotifier {
       final status = await _audio.invokeMapMethod<String, Object?>('status');
       shizukuState = '${status?['shizuku'] ?? 'not_installed'}';
       rootAvailable = status?['root'] == true;
+      rootGranted = status?['rootGranted'] == true;
+      rootTelephonyTx = status?['rootTelephonyTx'] == true;
+      _audioUplinkReady = status?['uplink'] == true;
     } on PlatformException {
       // Keep the last known state.
     }
     notifyListeners();
     for (final ws in _clients.toList()) {
       _sendAudio(ws);
+    }
+  }
+
+  /// Requests Superuser access once, enables call companion permissions, and
+  /// checks whether Telephony TX uplink injection is exposed on this phone.
+  Future<void> testRoot() async {
+    if (probingRoot) return;
+    probingRoot = true;
+    notifyListeners();
+    try {
+      final res = await _audio.invokeMapMethod<String, Object?>('probeRoot');
+      final ok = res?['ok'] == true;
+      final tx = res?['telephonyTx'] == true;
+      rootGranted = ok;
+      rootTelephonyTx = tx;
+      if (!ok) {
+        _log('فشل إذن الروت: ${res?['error'] ?? 'مرفوض'}');
+      } else if (tx) {
+        _log('الروت جاهز: الصوت في الاتجاهين (Telephony TX متاح)');
+      } else {
+        _log('الروت شغال (Telephony TX مش ظاهر بره المكالمة — جرب أثناء مكالمة)');
+      }
+      if (ok) {
+        _companionAsked = false;
+        await _enableCompanion();
+      }
+    } on PlatformException catch (e) {
+      _log('فشل اختبار الروت: ${e.message}');
+    } finally {
+      probingRoot = false;
+      await refreshAudioStatus();
     }
   }
 
@@ -748,6 +801,8 @@ class HostService extends ChangeNotifier {
     await prefs.setString('audio_method', method);
     if (method == 'shizuku' && shizukuState == 'no_permission') {
       await requestShizuku();
+    } else if (method == 'root' && rootAvailable && !rootGranted) {
+      await testRoot();
     }
     await _stopAudio();
     await refreshAudioStatus();
@@ -765,7 +820,8 @@ class HostService extends ChangeNotifier {
     } else if (audioMethod != 'shizuku' && audioMethod != 'root') {
       return;
     }
-    if (audioMethod != 'root' && shizukuState != 'ready') return;
+    if (audioMethod == 'root' && !rootAvailable) return;
+    if (audioMethod != 'root' && audioMethod != 'board' && shizukuState != 'ready') return;
     _companionAsked = true;
     try {
       final ok =
@@ -867,6 +923,7 @@ class HostService extends ChangeNotifier {
   Future<void> _stopAudio() async {
     if (!audioStreaming) return;
     audioStreaming = false;
+    _audioUplinkReady = false;
     if (audioMethod == 'board') {
       _callScreen(false);
       _callNetLock(false);
@@ -960,8 +1017,12 @@ class HostService extends ChangeNotifier {
       _voiceSock?.send(_cipher.seal(4, seq, Uint8List(0)), d.address, d.port);
     } else if (direction == 2) {
       _voiceHeard = DateTime.now();
-      if (audioMethod == 'board' && audioStreaming && _udpUp.arrived(seq)) {
-        board.sendAudio(payload);
+      if (audioStreaming && _udpUp.arrived(seq)) {
+        if (audioMethod == 'board') {
+          board.sendAudio(payload);
+        } else if (audioMethod == 'root' && _audioUplinkReady) {
+          _audio.invokeMethod('uplink', {'data': payload});
+        }
       }
     }
   }
@@ -1010,9 +1071,13 @@ class HostService extends ChangeNotifier {
         'method': audioMethod,
         'shizuku': shizukuState,
         'root': rootAvailable,
+        'rootGranted': rootGranted,
+        'rootTelephonyTx': rootTelephonyTx,
         'streaming': audioStreaming,
-        // Only the board can carry the other phone's voice into the call.
-        'uplink': audioMethod == 'board' && audioStreaming,
+        // Root (when Telephony TX opened) and the ESP32 board carry uplink into the call.
+        'uplink':
+            audioStreaming &&
+            (audioMethod == 'board' || (audioMethod == 'root' && _audioUplinkReady)),
         // Call audio can also go over UDP on this port (voice_udp.dart).
         'udp': TrrnProtocol.voicePort,
         'board': {

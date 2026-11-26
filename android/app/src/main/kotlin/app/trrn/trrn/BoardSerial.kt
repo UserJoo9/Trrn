@@ -70,7 +70,7 @@ class BoardSerial(private val context: Context, messenger: BinaryMessenger) {
         var s = socket
         if (s == null || !s.isConnected) {
             val dev = device() ?: return null
-            adapter?.cancelDiscovery()
+            try { adapter?.cancelDiscovery() } catch (_: SecurityException) {}
             s = dev.createRfcommSocketToServiceRecord(SPP)
             s.connect()
             socket = s

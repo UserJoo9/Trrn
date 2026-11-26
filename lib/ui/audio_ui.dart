@@ -13,6 +13,8 @@ Future<String?> pickAudioMethod(BuildContext context, ClientService client) {
     client.audioShizuku,
     client.audioRoot,
     client.board,
+    client.audioRootGranted,
+    client.audioRootTelephonyTx,
   );
   bool usable(AudioChoice c) => AudioChoice.usable(
     c.value,

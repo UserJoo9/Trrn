@@ -4,8 +4,12 @@ import android.annotation.SuppressLint
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Looper
@@ -15,6 +19,7 @@ import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Socket
+import java.util.concurrent.ArrayBlockingQueue
 import kotlin.system.exitProcess
 
 /**
@@ -39,6 +44,8 @@ object CallAudioCapture {
 
     @Volatile private var running = false
     private var thread: Thread? = null
+    private var uplinkThread: Thread? = null
+    private val uplinkQueue = ArrayBlockingQueue<ByteArray>(6)
 
     /** A context that names the package the process really runs as (shell or root). */
     private class PrivilegedContext(base: Context) : ContextWrapper(base) {
@@ -67,6 +74,7 @@ object CallAudioCapture {
     fun start(port: Int, token: String) {
         stop()
         running = true
+        uplinkQueue.clear()
         thread = Thread({ run(port, token) }, "trrn-call-audio").apply { start() }
     }
 
@@ -74,34 +82,135 @@ object CallAudioCapture {
         running = false
         thread?.interrupt()
         thread = null
+        uplinkThread?.interrupt()
+        uplinkThread = null
+        uplinkQueue.clear()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openDownlink(context: Context): AudioRecord {
+        val format = AudioFormat.Builder()
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_DOWNLINK,
+            MediaRecorder.AudioSource.VOICE_CALL,
+        )
+        var lastError: Exception? = null
+        for (source in sources) {
+            try {
+                val builder = AudioRecord.Builder()
+                    .setAudioSource(source)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(FRAME_BYTES * 10)
+                if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+                val record = builder.build()
+                if (record.state == AudioRecord.STATE_INITIALIZED) {
+                    record.startRecording()
+                    if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        Log.i(TAG, "downlink source=$source ready")
+                        return record
+                    }
+                }
+                record.release()
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "downlink source=$source failed: $e")
+            }
+        }
+        throw lastError ?: IllegalStateException("No call downlink audio source available")
+    }
+
+    private fun openTelephonyUplink(context: Context): AudioTrack? {
+        if (Process.myUid() != 0) return null
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        var telephonyOut: AudioDeviceInfo? = null
+        for (attempt in 0 until 4) {
+            telephonyOut = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+            if (telephonyOut != null) break
+            if (attempt < 3) Thread.sleep(150)
+        }
+        if (telephonyOut == null) {
+            val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
+            Log.w(TAG, "no TYPE_TELEPHONY output device found; outputs=$types")
+            return null
+        }
+        return try {
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setBufferSizeInBytes(FRAME_BYTES * 6)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+            val track = builder.build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "uplink AudioTrack init failed")
+                track.release()
+                return null
+            }
+            val preferredOk = track.setPreferredDevice(telephonyOut)
+            track.play()
+            Log.i(TAG, "uplink AudioTrack opened: preferredOk=$preferredOk routed=${track.routedDevice?.type}")
+            if (!preferredOk) {
+                track.stop()
+                track.release()
+                null
+            } else {
+                track
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "uplink AudioTrack failed: $e")
+            null
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun run(port: Int, token: String) {
         var record: AudioRecord? = null
+        var uplink: AudioTrack? = null
         var socket: Socket? = null
         try {
             val context = PrivilegedContext(systemContext())
+            uplink = openTelephonyUplink(context)
+            if (uplink != null) {
+                val track = uplink
+                uplinkThread = Thread({
+                    try {
+                        while (running) {
+                            val pcm = uplinkQueue.take()
+                            track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        }
+                    } catch (_: InterruptedException) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "uplink writer stopped: $e")
+                    }
+                }, "trrn-call-uplink").apply { start() }
+            }
+
             socket = Socket(InetAddress.getLoopbackAddress(), port)
             socket.tcpNoDelay = true
             val out: OutputStream = socket.getOutputStream()
-            out.write((token + "\n").toByteArray())
+            val uplinkFlag = if (uplink != null) 1 else 0
+            out.write("$token|uplink=$uplinkFlag\n".toByteArray())
             out.flush()
             listenForCommands(DataInputStream(socket.getInputStream()))
 
-            val format = AudioFormat.Builder()
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .build()
-            val builder = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_DOWNLINK)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(FRAME_BYTES * 10)
-            if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
-            record = builder.build()
-            record.startRecording()
-            Log.i(TAG, "capturing call downlink, state=${record.recordingState}")
+            record = openDownlink(context)
+            Log.i(TAG, "capturing call downlink, state=${record.recordingState}, uplink=$uplinkFlag")
             val frame = ByteArray(FRAME_BYTES)
             var sent = 0
             while (running) {
@@ -121,6 +230,10 @@ object CallAudioCapture {
         } finally {
             running = false
             setQuiet(false)
+            uplinkThread?.interrupt()
+            uplinkThread = null
+            try { uplink?.stop() } catch (_: Exception) {}
+            uplink?.release()
             try { record?.stop() } catch (_: Exception) {}
             record?.release()
             try { socket?.close() } catch (_: Exception) {}
@@ -147,6 +260,24 @@ object CallAudioCapture {
                         }
                         'M'.code -> setQuiet(true)
                         'm'.code -> setQuiet(false)
+                        'U'.code -> {
+                            val lo = input.read()
+                            val hi = input.read()
+                            if (lo < 0 || hi < 0) {
+                                running = false
+                                return@Thread
+                            }
+                            val len = lo or (hi shl 8)
+                            if (len <= 0 || len > 4096) {
+                                running = false
+                                return@Thread
+                            }
+                            val pcm = ByteArray(len)
+                            input.readFully(pcm)
+                            while (!uplinkQueue.offer(pcm)) {
+                                uplinkQueue.poll()
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -209,7 +340,7 @@ object CallAudioCapture {
         }
     }
 
-    /** Entry point when started as root: `su -c "CLASSPATH=<apk> app_process / app.trrn.trrn.CallAudioMain <port> <token>"`. */
+    /** Entry point when started as root: `su -c "CLASSPATH=<apk> app_process /system/bin app.trrn.trrn.CallAudioMain <port> <token>"`. */
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.size < 2) exitProcess(2)
@@ -217,12 +348,44 @@ object CallAudioCapture {
         thread?.join()
         exitProcess(0)
     }
+
+    /** Probes root permissions, call companion setup, and Telephony TX availability. */
+    @JvmStatic
+    fun probe(pkg: String) {
+        val uid = Process.myUid()
+        if (uid == 0 && pkg.isNotEmpty()) {
+            shell(
+                "appops set $pkg MANAGE_ONGOING_CALLS allow && " +
+                    "cmd telecom add-or-remove-call-companion-app $pkg 1 && " +
+                    "appops set $pkg SYSTEM_ALERT_WINDOW allow"
+            )
+        }
+        val context = PrivilegedContext(systemContext())
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val outs = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList().orEmpty()
+        val hasTx = outs.any { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+        val outList = outs.joinToString(",") { "${it.type}:${it.productName}" }
+        val pcm = shell("grep -iE 'incall|voice|call|modem|mm' /proc/asound/pcm 2>/dev/null | head -n 6 | tr '\\n' ';'")
+        println("uid=$uid")
+        println("telephony_tx=${if (hasTx) 1 else 0}")
+        println("outputs=$outList")
+        if (pcm.isNotBlank()) println("pcm=$pcm")
+    }
 }
 
 /** Root entry point (a class with a static main for app_process). */
 object CallAudioMain {
     @JvmStatic
     fun main(args: Array<String>) = CallAudioCapture.main(args)
+}
+
+/** Root diagnostic probe entry point. */
+object CallAudioProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        CallAudioCapture.probe(args.firstOrNull() ?: "")
+        exitProcess(0)
+    }
 }
 
 /** Shizuku user service: Shizuku starts it in a process running as the shell user. */

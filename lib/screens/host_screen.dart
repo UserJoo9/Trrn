@@ -126,7 +126,7 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
                     ),
                   ),
                   icon: const Icon(Icons.memory_outlined),
-                  label: const Text('إعداد البوردة'),
+                  label: const Text('إعداد بوردة ESP32 (اختياري)'),
                 ),
               ),
             ],
@@ -689,6 +689,8 @@ class _AudioMethodCard extends StatelessWidget {
                       host.shizukuState,
                       host.rootAvailable,
                       host.boardState,
+                      host.rootGranted,
+                      host.rootTelephonyTx,
                     ),
                   ),
                   trailing: Row(
@@ -708,6 +710,28 @@ class _AudioMethodCard extends StatelessWidget {
                       : null,
                 );
               },
+            ),
+          ],
+          if (host.rootAvailable && host.audioMethod == 'root') ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: FilledButton.tonalIcon(
+                onPressed: host.probingRoot ? null : host.testRoot,
+                icon: host.probingRoot
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.verified_user_outlined),
+                label: Text(
+                  host.probingRoot
+                      ? 'بجرب صلاحية الروت...'
+                      : host.rootGranted
+                      ? 'إعادة فحص الروت والصوت'
+                      : 'تجهيز واختبار الروت',
+                ),
+              ),
             ),
           ],
           if (host.audioStreaming) ...[
