@@ -2,7 +2,7 @@
 
 <img src="assets/icon/icon-1024.png" width="96" height="96" alt="Trrn Logo" />
 
-# Trrn (ترن)
+# Trrn (تررن)
 
 **Turn a SIM-holding Android phone into a home cellular gateway and take calls, two-way voice, and SMS seamlessly on your iPhone.**
 
