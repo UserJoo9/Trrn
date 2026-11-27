@@ -1,274 +1,278 @@
-# Trrn (ترن)
+<div align="center">
 
-Carry your iPhone (or secondary phone) and leave your SIM Android phone at home or in a drawer — receive and place cellular calls, read and send SMS, and use full two-way call audio remotely over local Wi-Fi / hotspot with Bluetooth LE wake.
+<img src="assets/icon/icon-1024.png" width="96" height="96" alt="Trrn Logo" />
+
+# Trrn — ترن
+
+**حوّل تليفونك الأندرويد اللي فيه الشريحة لـ "تليفون خط" ثابت في البيت، واستقبل مكالماتك ورسايلك واتصل بالصوت الكامل في الاتجاهين على الآيفون.**
+
+**العربية** · [English](README.en.md)
+
+[![Android APK](https://github.com/UserJoo9/Trrn/actions/workflows/android-apk.yml/badge.svg)](https://github.com/UserJoo9/Trrn/actions/workflows/android-apk.yml)
+![Flutter](https://img.shields.io/badge/Flutter-Dart%203.14+-02569B?logo=flutter&logoColor=white)
+![Android](https://img.shields.io/badge/Android-API%2028%2B-3DDC84?logo=android&logoColor=white)
+![iOS](https://img.shields.io/badge/iOS-15%2B%20%C2%B7%20CallKit%20%C2%B7%20Liquid%20Glass-000000?logo=apple&logoColor=white)
+![ESP32](https://img.shields.io/badge/ESP32-Bridge%201.9.3%20(Optional)-E7352C?logo=espressif&logoColor=white)
+![Visibility](https://img.shields.io/badge/Repo-Private%20Collaboration-555555)
+
+</div>
 
 ---
 
-## Table of Contents
+## جدول المحتويات
 
-- [Architecture Overview](#architecture-overview)
-- [Branches & Repository Layout](#branches--repository-layout)
-- [Call Audio Modes](#call-audio-modes)
-- [Networking & Wire Protocols](#networking--wire-protocols)
-- [Android Host Details](#android-host-details)
-- [iOS Client Details](#ios-client-details)
-- [ESP32 Bridge Firmware (Optional)](#esp32-bridge-firmware-optional)
-- [Setup, Build & Deploy](#setup-build--deploy)
-- [Current Status & Known Limitations](#current-status--known-limitations)
+- [المميزات الأساسية](#المميزات-الأساسية)
+- [المعمارية العامة](#المعمارية-العامة)
+- [البرانشات وهيكل المشروع](#البرانشات-وهيكل-المشروع)
+- [طرق نقل صوت المكالمة](#طرق-نقل-صوت-المكالمة)
+- [الشبكة والبروتوكولات والتشفير](#الشبكة-والبروتوكولات-والتشفير)
+- [تفاصيل تليفون الخط (Android Host)](#تفاصيل-تليفون-الخط-android-host)
+- [تفاصيل الآيفون (iOS Client)](#تفاصيل-الآيفون-ios-client)
+- [بوردة ESP32 الاختيارية](#بوردة-esp32-الاختيارية)
+- [متطلبات التشغيل والبناء](#متطلبات-التشغيل-والبناء)
+- [إرشادات المساهمة (Contributors)](#إرشادات-المساهمة-contributors)
+- [الوضع الحالي والقيود المعروفة](#الوضع-الحالي-والقيود-المعروفة)
 
 ---
 
-## Architecture Overview
+## المميزات الأساسية
 
-Trrn ships as a single Flutter application (`lib/`) with two roles selected on first launch (`RoleGate` in `lib/main.dart`), backed by platform-native Swift/SwiftUI on iOS and Kotlin/AIDL on Android:
+- **تطبيق Flutter واحد بدورين (`RoleGate`):** دور **تليفون الخط** على أندرويد ودور **التليفون اللي معاك** على iOS أو أندرويد.
+- **تكامل أصلي مع الآيفون:** شاشة رنين ومكالمات **CallKit** + إيقاظ في الخلفية عبر **Bluetooth LE** (`CoreBluetooth` state restoration) + واجهة **SwiftUI Liquid Glass** (`InCallView`, `KeypadView`, `ChatView`).
+- **دعم شريحتين (Dual-SIM):** تحكم منفصل في تحويل المكالمات والرسائل لكل شريحة واختيار الشريحة الافتراضية أو السؤال قبل الاتصال/الإرسال.
+- **صوت مشفّر بزمن تأخير منخفض:** نقل الصوت على UDP منفذ `47804` بتشفير وتوقيع `HMAC-SHA256` مشتق من كود الربط + `JitterBuffer` متكيّف في الاتجاهين.
+- **تحكم كامل في المكالمة:** رد، رفض/إنهاء، كتم (`Mute`)، انتظار (`Hold`)، نغمات لوحة الأرقام (`DTMF`)، ومزامنة التايمر مع حالة المكالمة الحقيقية (`Telecom phase`).
+- **وضع الروت كأساس (Root Primary):** صوت في الاتجاهين عبر `su` (`VOICE_DOWNLINK` + `AudioDeviceInfo.TYPE_TELEPHONY`) بدون الحاجة لأي هاردوير خارجي، مع بقاء بوردة ESP32 كخيار جانبي اختياري.
+
+---
+
+## المعمارية العامة
 
 ```mermaid
 flowchart LR
-    subgraph SIM["SIM Phone (Android Host)"]
+    subgraph SIM["تليفون الخط (Android Host)"]
         Telecom["Android Telecom & SMS\n(TrrnApplication / TrrnInCallService)"]
-        AudioHelper["Privileged Audio Helper\n(Root su / Shizuku)"]
+        AudioHelper["مساعد الصوت\n(Root su / Shizuku)"]
         Host["HostService\n(WS :47800 · UDP :47804)"]
-        BleServer["BleBeacon\n(GATT Wake Server)"]
+        BleServer["BleBeacon\n(خادم GATT للإيقاظ)"]
         Telecom <--> Host
         AudioHelper <-->|"127.0.0.1 Socket\n16 kHz PCM16"| Host
         Host --> BleServer
     end
 
-    subgraph Client["Carried Phone (iPhone / Android Client)"]
+    subgraph Client["التليفون اللي معاك (iPhone / Android)"]
         ClientSvc["ClientService"]
         Voice["VoiceEngine\n(AVAudioEngine + JitterBuffer)"]
-        CallKit["CallKit + SwiftUI InCallView\n(iOS Native UI)"]
+        CallKit["CallKit + SwiftUI InCallView\n(واجهة iOS الأصلية)"]
         BleClient["BleLink\n(CoreBluetooth Wake)"]
         ClientSvc <--> Voice
         ClientSvc <--> CallKit
         BleClient --> ClientSvc
     end
 
-    Host <-->|"WebSocket :47800\nSignaling · Contacts · SMS"| ClientSvc
-    Host <-->|"Encrypted UDP :47804\nTwo-Way 16 kHz PCM16"| Voice
-    BleServer -.->|"BLE Wake (Call / SMS / Answer / End)"| BleClient
+    Host <-->|"WebSocket :47800\nإشارات · أسماء · سجل · رسايل"| ClientSvc
+    Host <-->|"UDP مشفّر :47804\nصوت 16 kHz في الاتجاهين"| Voice
+    BleServer -.->|"إيقاظ BLE (رنين / SMS / رد / إنهاء)"| BleClient
 ```
 
-### Roles
-
-1. **Host — SIM Phone (`HostService` in `lib/host_service.dart`, Android only):**
-   - Runs the Flutter engine inside `TrrnApplication` (`android/app/src/main/kotlin/app/trrn/trrn/TrrnApplication.kt`) so the server outlives the UI Activity.
-   - Kept alive in the background by `TrrnHostService` (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, `START_STICKY`) and `BootReceiver`.
-   - Broadcasts mDNS `_trrn._tcp` on port `47800` and serves paired clients authenticated with a 6-digit PIN.
-   - Relays per-SIM call states, call logs, contacts, SMS threads/sending/delivery status, and call audio.
-
-2. **Client — Carried Phone (`ClientService` in `lib/client_service.dart`, iOS or Android):**
-   - Discovers the Host via Bonsoir/mDNS (`_trrn._tcp`) or manual `IP:port` entry and pairs via 6-digit PIN.
-   - On iOS, runs an always-on engine in `AppDelegate.swift` with CoreBluetooth state restoration (`trrn-central`) so incoming calls and SMS wake the suspended app and trigger CallKit or local notifications immediately.
+1. **تليفون الخط (`HostService` في `lib/host_service.dart` — أندرويد فقط):**
+   - محرك Flutter يعيش داخل `TrrnApplication` (`TrrnApplication.kt`) وليس داخل Activity، فتظل الخدمة شغالة حتى بعد إغلاق الواجهة، ومحمي بـ `TrrnHostService` (`START_STICKY`) و`BootReceiver`.
+   - يعلن عن نفسه عبر mDNS/Bonsoir باسم `_trrn._tcp` على المنفذ `47800`، ويربط الأجهزة بكود من 6 أرقام.
+2. **التليفون اللي معاك (`ClientService` في `lib/client_service.dart` — iOS أو أندرويد):**
+   - يكتشف تليفون الخط تلقائياً على نفس الواي فاي أو الهوتسبوت (أو عبر كتابة `IP:port` يدوياً).
+   - على الآيفون يشتغل `BleLink` (`AppDelegate.swift`) في الخلفية دائماً لإيقاظ التطبيق فور وصول مكالمة أو رسالة.
 
 ---
 
-## Branches & Repository Layout
+## البرانشات وهيكل المشروع
 
-| Branch | Purpose |
+| البرانش | الدور |
 | --- | --- |
-| `ios-liquid-glass` | **Active app branch.** Android Host (Root two-way audio, Shizuku, optional ESP32 USB/Wi-Fi, Telecom companion, BLE beacon) + iOS Client (CallKit, SwiftUI Liquid Glass UI, `AVAudioEngine`, BLE wake) + bundled ESP32 binary (`assets/firmware/`). |
-| `firmware-phase0` | **ESP32 firmware branch.** C source for the optional Classic Bluetooth HFP bridge (`firmware/trrn-bridge/`) built with ESP-IDF v5.4. |
-| `main` | Initial phase-0 demo baseline. |
+| `ios-liquid-glass` | **البرانش الرئيسي النشط للتطبيق:** تطبيق الأندرويد والآيفون، وضع الروت الأساسي، شاشات SwiftUI Liquid Glass، CallKit، BLE wake، وفيرموير البوردة المدمج `1.9.3` في `assets/firmware/`. |
+| `firmware-phase0` | **برانش فيرموير البوردة:** كود لغة C لبوردة ESP32 (`firmware/trrn-bridge/`) المبني بـ ESP-IDF v5.4. |
+| `main` | نسخة الديمو الأولية. |
 
-### Key Files (`ios-liquid-glass`)
+### خريطة الملفات (`ios-liquid-glass`)
 
 ```text
 lib/
-├── main.dart                     # RoleGate, background Host/Client bootstrap
-├── protocol.dart                 # WebSocket JSON & binary frame definitions (:47800, :47804)
-├── host_service.dart             # SIM phone server: calls, SMS, SIMs, audio routing, UDP voice
-├── client_service.dart           # Carried phone client: discovery, pairing, CallKit/Voice sync
-├── voice.dart                    # Dart wrapper around native trrn/voice channel
-├── voice_udp.dart                # VoiceCipher (HMAC-SHA256 stream encryption) & DSCP/VO marking
-├── callkit.dart                  # Dart wrapper around iOS CallKit (trrn/callkit)
-├── audio_choice.dart             # Audio transport definitions (root, shizuku, board, none)
-├── board_link.dart               # Optional ESP32 transport (USB OTG, UDP Wi-Fi, BT SPP) & stats
-├── board_updater.dart            # OTA updater for ESP32 over USB cable or TCP :47803
+├── main.dart                     # RoleGate وتشغيل Host/Client في الخلفية
+├── protocol.dart                 # بروتوكول WebSocket (JSON + binary fallback) وموديلات البيانات
+├── host_service.dart             # سيرفر تليفون الخط: مكالمات، SMS، خطوط، صوت UDP، بوردة
+├── client_service.dart           # عميل التليفون التاني: اكتشاف، ربط، CallKit، مزامنة الصوت
+├── voice.dart                    # قناة trrn/voice لالتقاط المايك وتشغيل الصوت
+├── voice_udp.dart                # تشفير VoiceCipher (HMAC-SHA256) وعلامات QoS (DSCP/VO)
+├── callkit.dart                  # قناة trrn/callkit للآيفون
+├── audio_choice.dart             # تعريفات طرق الصوت (root, shizuku, board, none)
+├── board_link.dart               # رابط بوردة ESP32 الاختياري (USB OTG / UDP / BT SPP) والإحصائيات
+├── board_updater.dart            # تحديث فيرموير البوردة بالكابل أو الواي فاي (TCP :47803)
 ├── contact_book.dart / recents.dart / messages.dart / sims.dart
 ├── screens/
-│   ├── host_screen.dart          # SIM phone dashboard, SIM toggles, audio mode, root probe, log page
-│   ├── client_screen.dart        # Carried phone tabs (Recents, Contacts, Keypad, Messages) & pairing
-│   └── board_setup_screen.dart   # Optional ESP32 BT/Wi-Fi setup & firmware update UI
+│   ├── host_screen.dart          # لوحة تليفون الخط، إعداد الشرائح، اختيار الصوت، اختبار الروت، السجل
+│   ├── client_screen.dart        # تبويبات الآيفون (الأخيرة، الأسماء، لوحة الأرقام، الرسايل) والربط
+│   └── board_setup_screen.dart   # إعداد بوردة ESP32 (اختياري)
 └── ui/
-    ├── glass.dart                # iOS SwiftUI Liquid Glass platform views / Android Material 3 fallback
-    ├── incall_ui.dart            # Bridges ClientService state to native SwiftUI InCallView
-    ├── audio_ui.dart             # Client-side audio method picker sheet
-    ├── phone_views.dart / messages_ui.dart / sim_ui.dart
+    ├── glass.dart                # تضمين واجهات SwiftUI Liquid Glass على iOS وMaterial 3 على أندرويد
+    ├── incall_ui.dart            # مزامنة ClientService مع شاشة المكالمة الأصلية InCallView
+    ├── audio_ui.dart             # قائمة اختيار طريقة الصوت من الآيفون
+    └── phone_views.dart / messages_ui.dart / sim_ui.dart
 
 android/app/src/main/
 ├── AndroidManifest.xml
 ├── aidl/app/trrn/trrn/ICallAudioHelper.aidl
 └── kotlin/app/trrn/trrn/
-    ├── TrrnApplication.kt        # Host engine, telephony/SMS/SIM/contacts channels, Telecom APIs
-    ├── TrrnHostService.kt        # Foreground service keeping the host server alive
-    ├── TrrnInCallService.kt      # Companion InCallService (phase, DTMF, mute, hold, BT audio route)
-    ├── CallAudioBridge.kt        # Host audio orchestrator (Root su / Shizuku / probe / uplink)
-    ├── CallAudioHelper.kt        # Privileged process: VOICE_DOWNLINK + TYPE_TELEPHONY uplink + quiet
-    ├── CallOverlayActivity.kt    # Dim black lock-screen overlay on the SIM phone during relayed calls
-    ├── BleBeacon.kt              # BLE GATT server waking the paired iPhone on call/SMS
-    ├── VoiceEngine.kt            # Android-as-client AudioTrack/AudioRecord engine
-    ├── BoardUsb.kt               # CP2102 USB OTG framed serial link (921600 baud)
-    ├── BoardSerial.kt            # Bluetooth SPP setup channel to ESP32
+    ├── TrrnApplication.kt        # محرك Host، قنوات Telephony/SMS/Contacts، واجهات Telecom
+    ├── TrrnHostService.kt        # Foreground Service لإبقاء السيرفر حياً
+    ├── TrrnInCallService.kt      # Companion InCallService (phase, DTMF, mute, hold, BT route)
+    ├── CallAudioBridge.kt        # إدارة عمليات الصوت (Root su / Shizuku / probeRoot / uplink)
+    ├── CallAudioHelper.kt        # العملية المميزة: VOICE_DOWNLINK + TYPE_TELEPHONY uplink + تكتيم الهاتف
+    ├── CallOverlayActivity.kt    # شاشة سوداء خافتة فوق القفل أثناء المكالمة المحوّلة
+    ├── BleBeacon.kt              # خادم BLE GATT لإيقاظ الآيفون
+    ├── VoiceEngine.kt            # محرك الصوت لو العميل أندرويد
+    ├── BoardUsb.kt               # اتصال USB OTG بالسيريال (CP2102 @ 921600)
+    ├── BoardSerial.kt            # قناة أوامر إعداد عبر Bluetooth SPP
     └── BootReceiver.kt / MainActivity.kt
 
 ios/Runner/
-├── AppDelegate.swift             # Flutter engine, BleLink, CallKitController, VoiceEngine,
-│                                 # InCallView, KeypadView, Contacts/Recents/Chat SwiftUI views
+├── AppDelegate.swift             # BleLink، CallKitController، VoiceEngine + JitterBuffer،
+│                                 # InCallView، KeypadView، Contacts/Recents/Chat SwiftUI
 ├── SceneDelegate.swift
 └── Info.plist                    # background modes: audio, voip, bluetooth-central
 
 assets/firmware/
-├── trrn-bridge.bin               # Bundled ESP32 firmware (currently 1.9.3)
+├── trrn-bridge.bin               # فيرموير ESP32 المدمج (نسخة 1.9.3)
 └── version.txt
 ```
 
 ---
 
-## Call Audio Modes
+## طرق نقل صوت المكالمة
 
-Configured on the SIM phone in `lib/audio_choice.dart` and `lib/host_service.dart` (also switchable remotely from the client):
-
-| Mode | Role | Downlink (Remote -> Client) | Uplink (Client -> Call) | In-Call Controls | Requirements |
+| الطريقة | الدور | صوت المتصل (Downlink) | صوتك للمكالمة (Uplink) | التحكم في المكالمة | المتطلبات |
 | --- | --- | --- | --- | --- | --- |
-| **`root`** | **Primary** (default when `su` is present) | `AudioRecord` (`VOICE_DOWNLINK` with `VOICE_CALL` fallback) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) routed to `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF, Mute, Hold via `TrrnInCallService` | Rooted Android (`su` via Magisk / KernelSU) + HAL exposing `TYPE_TELEPHONY` |
-| **`shizuku`** | No-root listen-only | `VOICE_DOWNLINK` via Shizuku (`com.android.shell`) | Stays on SIM phone mic | DTMF, Mute, Hold via `TrrnInCallService` | Shizuku running on SIM phone |
-| **`board`** | Optional hardware fallback | ESP32 Classic BT HFP (`SCO` -> USB OTG or UDP) | ESP32 Classic BT HFP (`USB OTG` or `UDP` -> `SCO`) | Via `TrrnInCallService` if Shizuku/Root enabled | Original ESP32 paired over BT + USB OTG (recommended) or Wi-Fi |
-| **`none`** | Signaling only | Stays on SIM phone | Stays on SIM phone | Answer / Hangup only | None |
+| **`root`** | **الأساسي** (افتراضي مع وجود `su`) | `AudioRecord` (`VOICE_DOWNLINK` مع بديل `VOICE_CALL`) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) موجّه إلى `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF، كتم، انتظار عبر `TrrnInCallService` | أندرويد عليه روت (`Magisk` / `KernelSU`) وHAL بيدعم `TYPE_TELEPHONY` |
+| **`shizuku`** | بدون روت (استماع فقط) | `VOICE_DOWNLINK` عبر Shizuku (`com.android.shell`) | يظل على مايك تليفون الخط | DTMF، كتم، انتظار عبر `TrrnInCallService` | تشغيل خدمة Shizuku على تليفون الخط |
+| **`board`** | **اختياري** (هاردوير خارجي) | ESP32 Bluetooth HFP (`SCO` ← USB OTG أو UDP) | ESP32 Bluetooth HFP (`USB OTG` أو `UDP` ← `SCO`) | عبر `TrrnInCallService` مع Shizuku/Root | بوردة ESP32 أصلية مربوطة بالبلوتوث + OTG أو واي فاي |
+| **`none`** | إشارات وتحكم فقط | يظل على تليفون الخط | يظل على تليفون الخط | رد وإنهاء فقط | لا يوجد |
 
-### How Root Two-Way Audio Works (`CallAudioHelper.kt` & `CallAudioBridge.kt`)
+### كيف يعمل صوت الروت في الاتجاهين (`CallAudioHelper.kt` و`CallAudioBridge.kt`)
 
-1. **`probeRoot` ("تجهيز واختبار الروت"):** Runs `su -c "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioProbe <pkg>"` from the Host screen to:
-   - Trigger the Superuser grant upfront.
-   - Grant `MANAGE_ONGOING_CALLS`, register `TrrnInCallService` as a Telecom companion app, and allow `SYSTEM_ALERT_WINDOW` (for `CallOverlayActivity`).
-   - Check `AudioManager.getDevices(GET_DEVICES_OUTPUTS)` for `AudioDeviceInfo.TYPE_TELEPHONY` and dump `/proc/asound/pcm` info for diagnostics.
-2. **During an active relayed call:**
-   - `CallAudioBridge.startRoot()` spawns `CallAudioMain` as `uid=0` (`root`).
-   - `CallAudioCapture` opens `AudioDeviceInfo.TYPE_TELEPHONY` (if exposed by the device's Audio HAL) and connects to `CallAudioBridge`'s loopback `ServerSocket`, sending `<token>|uplink=0|1\n`.
-   - Downlink streams continuously as raw 640-byte frames (16 kHz, mono, PCM16, 20 ms).
-   - App -> Helper commands on the same socket: `'M'` (hold `STREAM_VOICE_CALL` at minimum step via `cmd media_session volume` so the SIM phone stays quiet), `'m'` (restore volume), `'Q'` (quit cleanly), and `'U' + uint16_le(len) + pcm` (queued to an `ArrayBlockingQueue` and written to the `TYPE_TELEPHONY` `AudioTrack`).
+1. **التجهيز المسبق (`probeRoot` / زر "تجهيز واختبار الروت"):**
+   ينفّذ `su -c "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioProbe <pkg>"` من شاشة تليفون الخط:
+   - يطلب إذن الـ Superuser مرة واحدة قبل المكالمات.
+   - يمنح صلاحيات `MANAGE_ONGOING_CALLS` و`SYSTEM_ALERT_WINDOW` ويسجّل `TrrnInCallService` كـ companion app في Telecom.
+   - يفحص مخارج الصوت المتاحة (`AudioDeviceInfo.TYPE_TELEPHONY`) ويطبع مخارج `/proc/asound/pcm` في **"السجل"**.
+2. **أثناء المكالمة النشطة:**
+   - يفتح `CallAudioMain` بصلاحية `uid=0` على loopback socket مع `CallAudioBridge`.
+   - يلتقط `VOICE_DOWNLINK` (أو `VOICE_CALL`) بمعدل `16 kHz mono PCM16` (إطارات `640` بايت / `20 ms`).
+   - عند وجود `TYPE_TELEPHONY` يرسل الهيلبر `<token>|uplink=1`، فيبدأ الآيفون بإرسال المايك (`'U' + uint16_le(len) + pcm`) عبر `ArrayBlockingQueue` إلى `AudioTrack` الموجّه للـ Telephony TX.
+   - الأمر `'M'` يثبّت صوت مكالمة تليفون الخط على أقل درجة (`cmd media_session volume --stream 0`) ويعرض `CallOverlayActivity`، و`'m'` / `'Q'` يعيدان كل شيء لطبيعته عند انتهاء المكالمة.
 
 ---
 
-## Networking & Wire Protocols
+## الشبكة والبروتوكولات والتشفير
 
-### Ports
+### المنافذ (Ports)
 
-| Port | Transport | Direction / Purpose |
+| المنفذ | البروتوكول | الاستخدام |
 | --- | --- | --- |
-| `47800` | TCP (WebSocket) | Host <-> Client control, call state, contacts, recents, SMS, audio negotiation (`_trrn._tcp` mDNS) |
-| `47804` | UDP | Host <-> Client encrypted two-way call audio (`VoiceCipher`) |
-| `47801` | UDP | Optional ESP32 bridge <-> Host audio & commands (Wi-Fi fallback) |
-| `47802` | UDP broadcast | Optional ESP32 bridge discovery beacon (`TRRN-BRIDGE v1 <name> port=47801`) |
-| `47803` | TCP | Optional ESP32 Wi-Fi OTA firmware update |
+| `47800` | TCP (WebSocket) | الإشارات، الأسماء، السجل، الرسايل، حالة الشرائح والصوت (`_trrn._tcp` mDNS) |
+| `47804` | UDP | صوت المكالمة المشفّر في الاتجاهين (`VoiceCipher`) |
+| `47801` | UDP | صوت وأوامر بوردة ESP32 الاختيارية على الواي فاي |
+| `47802` | UDP Broadcast | إعلان البوردة عن نفسها (`TRRN-BRIDGE v1 <name> port=47801`) |
+| `47803` | TCP | تحديث فيرموير البوردة عبر الواي فاي (OTA) |
 
-### UDP Voice Encryption (`lib/voice_udp.dart`)
-
-Every UDP packet on `:47804` has the layout:
+### تشفير الصوت على UDP (`lib/voice_udp.dart`)
 
 ```text
 [ 0x56 ('V') | direction (1B) | seq (4B LE) | encrypted payload | HMAC-SHA256 tag (8B) ]
 ```
 
-- Key: `sha256("trrn-voice|<6-digit PIN>")`.
-- Payload encrypted using HMAC-SHA256 in counter mode over `(direction, seq, blockIndex)`.
-- Directions: `1` Host -> Client downlink, `2` Client -> Host mic uplink, `3` Client hello (every 1s), `4` Host hello reply.
-- QoS marking: `IP_TOS = 0xB8` (DSCP EF) on Android; `SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO` on iOS.
+- **المفتاح:** `sha256("trrn-voice|<6-digit PIN>")`.
+- **التشفير والتحقق:** HMAC-SHA256 counter-mode keystream مع tag بطول 8 بايت على كامل الحزمة.
+- **الاتجاهات:** `1` من تليفون الخط للآيفون، `2` مايك الآيفون لتليفون الخط، `3` hello دوري من العميل، `4` رد الخادم.
+- **أولوية الشبكة (QoS):** `IP_TOS = 0xB8` (`DSCP EF`) على أندرويد، و`NET_SERVICE_TYPE_VO` (`4`) على iOS.
 
-### WebSocket Control Protocol (`lib/protocol.dart`)
+### قناة إيقاظ BLE (`BleBeacon.kt` ↔ `AppDelegate.swift`)
 
-- **Client -> Host:** `hello`, `answer`, `hang_up`, `dial`, `send_sms`, `speaker`, `contacts_get`, `recents_get`, `sim_settings`, `threads_get`, `thread_get`, `audio_settings`, `dtmf`, `mute`, `hold`, `unpair`.
-- **Host -> Client:** `welcome`, `denied`, `call` (`state` + Telecom `phase`: `dialing`/`ringing`/`active`/`holding`/`ending`), `sms`, `sms_status`, `status` (battery), `contacts`, `recents`, `sims`, `threads`, `thread`, `audio`, `controls` (`available`, `muted`, `held`, `canHold`, `phase`), `result`.
-
-### BLE Wake Channel (`BleBeacon.kt` <-> `AppDelegate.swift`)
-
-- GATT Service UUID: `6F1D0001-6A4E-4C5A-9B1E-7472726E0001`
-  - Event Characteristic (Notify/Read): `6F1D0002-6A4E-4C5A-9B1E-7472726E0001`
-  - Command Characteristic (Write/Write-No-Response): `6F1D0003-6A4E-4C5A-9B1E-7472726E0001`
-- Service Data carries the first 4 bytes of `SHA-256(PIN)` so only the paired iPhone connects.
-- Notifications: `1|<number>` (ringing), `2|<from>|<body>` (SMS), `3|` (ended).
-- Commands from iPhone CallKit: `A` (answer), `E` (end/decline).
+- **Service UUID:** `6F1D0001-6A4E-4C5A-9B1E-7472726E0001` (`Event`: `...0002`، `Command`: `...0003`).
+- **التمييز:** أول 4 بايت من `SHA-256(PIN)` في `Service Data` لضمان اتصال الآيفون المربوط فقط.
+- **الأحداث:** `1|<number>` (رنين)، `2|<from>|<body>` (رسالة)، `3|` (انتهاء المكالمة).
+- **الأوامر:** `A` (رد)، `E` (إنهاء/رفض).
 
 ---
 
-## Android Host Details
+## تفاصيل تليفون الخط (Android Host)
 
-- **Min/Compile SDK:** `minSdk = 28` (Android 9+), `compileSdk = 36`, `Java 17`, lint treats `NewApi` as an error.
-- **Companion Call Control (`TrrnInCallService`):** Bound silently by Android Telecom once `MANAGE_ONGOING_CALLS` is allowed and the app is registered via `cmd telecom add-or-remove-call-companion-app app.trrn.trrn 1` (automated via Root or Shizuku). Provides real call phase (`dialing` vs `active` so iPhone's call timer starts when the far party actually answers), DTMF, mute, hold, and Bluetooth SCO routing.
-- **Dim Overlay (`CallOverlayActivity`):** Displays caller name and timer at 1% brightness on the SIM phone during relayed calls so its dialer doesn't light up the room.
-- **Multi-SIM:** Supports per-SIM call/SMS relay toggles and default calling/SMS SIM selection (`SimSettings`).
-
----
-
-## iOS Client Details
-
-Implemented in `ios/Runner/AppDelegate.swift`:
-
-- **CallKit (`CallKitController`):** Uses `CXProvider` for lock-screen/background incoming calls (`reportNewIncomingCall`), outgoing call registration (`CXStartCallAction`), mute (`CXSetMutedCallAction`), hold (`CXSetHeldCallAction`), and DTMF (`CXPlayDTMFCallAction`).
-  - *Apple OS Constraint:* CallKit/LiveCommunicationKit Dynamic Island buttons are fully system-rendered by iOS SpringBoard; third-party apps cannot add Mute/Keypad/Hold buttons to the Dynamic Island card. Tapping the Dynamic Island opens Trrn's in-call screen.
-- **In-Call UI (`InCallView` / `InCallController`):** SwiftUI full-screen call screen presented during active calls (`NativeInCall`), featuring Mute, Keypad, Speaker toggle, a live `AVAudioSession` Audio Route menu (`آيفون`, `سبيكر`, Bluetooth/AirPods/Headsets synced via `AVAudioSession.routeChangeNotification`), Hold, and End Call.
-- **Voice Engine (`VoiceEngine` + `JitterBuffer`):** `AVAudioEngine` configured inside CallKit's `.playAndRecord` + `.voiceChat` audio session with voice processing (echo cancellation), adaptive jitter buffering (60–280 ms target, packet loss concealment), and automatic engine rebuild on hardware route changes.
-- **Liquid Glass UI (`TrrnGlass`):** Native SwiftUI views embedded via `UiKitView` for the tab bar, buttons, dialpad, contacts, recents, and SMS chat view (with RTL/LTR per-message alignment and one-tap OTP copy). Uses `.glassEffect` on iOS 26+ and `.ultraThinMaterial` on older iOS versions.
+- **`minSdk = 28` (Android 9+)**، **`compileSdk = 36`**، Java 17، و`NewApi` مضبوط كـ error في Lint.
+- **`TrrnInCallService`:** يوفر حالة المكالمة الفعلية (`dialing` قبل رد الطرف التاني، ثم `active` لبدء التايمر على الآيفون) مع `dtmf`، `mute`، `hold`، وتحويل مسار الصوت (`ROUTE_BLUETOOTH` / `ROUTE_EARPIECE`).
+- **`CallOverlayActivity`:** شاشة سوداء بسطوع `1%` تظهر اسم المتصل والعداد أثناء المكالمة المحوّلة.
 
 ---
 
-## ESP32 Bridge Firmware (Optional)
+## تفاصيل الآيفون (iOS Client)
 
-Located on the `firmware-phase0` branch (`firmware/trrn-bridge/`, currently version `1.9.3`), target **original ESP32** (`ESP32-D0WD` WROOM-32/WROVER — Classic BT is required for HFP; S2/S3/C3/C6 lack Classic BT):
+مبني في `ios/Runner/AppDelegate.swift`:
 
-- **USB OTG Link (`bridge_usb.c` <-> `BoardUsb.kt`):** UART0 at `921600` baud framed with `A5 5A | len (2B LE) | payload | CRC-8`. Automatically stops ESP32 Wi-Fi during calls (`usb_task` on Core 1 with a 15s grace delay on call end) so the single 2.4 GHz radio is dedicated to Bluetooth HFP/eSCO.
-- **Bluetooth HFP (`bridge_hfp.c`):** Pairs as `"Trrn Bridge"` hands-free device (HCI audio data path, 8 kHz CVSD or 16 kHz mSBC), `CONFIG_BTDM_CTRL_MODEM_SLEEP=n` for call stability, fast 2–5s reconnect on drop, and an adaptive jitter buffer + soft limiter.
-- **Diagnostics:** Status events include `up` (uptime), `reset` (`esp_reset_reason()`), `heap`, and `hfp_state`, which `BoardLink` surfaces directly inside the Android app's **السجل (Log)** screen.
-- **OTA Updates (`bridge_ota.c` <-> `BoardUpdater`):** Bundled firmware in `assets/firmware/trrn-bridge.bin` can be flashed from the Android app over the USB OTG cable (`'U'` packets) or over Wi-Fi (TCP `:47803`), SHA-256 verified with automatic bootloader rollback.
+- **`CallKitController`:** شاشة المكالمات الواردة، الرد من شاشة القفل، الـ Dynamic Island، و`CXSetMutedCallAction` / `CXSetHeldCallAction` / `CXPlayDTMFCallAction`.
+  - *قيد من نظام iOS:* أبل تتحكم بالكامل في أزرار الـ Dynamic Island لتطبيقات CallKit ولا تتيح API لإضافة أزرار إضافية هناك؛ الضغط على الـ Dynamic Island يفتح شاشة المكالمة الكاملة داخل Trrn.
+- **`InCallView` (`NativeInCall`):** شاشة مكالمة SwiftUI كاملة داخل التطبيق (كتم، لوحة أرقام، سبيكر، قائمة مسار الصوت الحقيقية عبر `AVAudioSession` ومتزامنة مع `routeChangeNotification`، انتظار، وإنهاء).
+- **`VoiceEngine` + `JitterBuffer`:** تشغيل والتقاط 16 kHz عبر `AVAudioEngine` داخل جلسة CallKit (`.playAndRecord`, `.voiceChat`) مع إلغاء الصدى، و`JitterBuffer` متكيّف (60–280 ms)، وإعادة بناء المحرك تلقائياً عند تبديل مسار الصوت (سماعة/سبيكر/بلوتوث).
+- **`TrrnGlass`:** واجهات SwiftUI أصلية بتأثير Liquid Glass على iOS 26+ (و`.ultraThinMaterial` قبل ذلك) للشريط السفلي، الأزرار، لوحة الأرقام، الأسماء، المكالمات، والرسايل (مع دعم نسخ كود OTP بضغطة).
 
 ---
 
-## Setup, Build & Deploy
+## بوردة ESP32 الاختيارية
 
-### Prerequisites
+الكود على برانش `firmware-phase0` (`firmware/trrn-bridge/`، النسخة الحالية `1.9.3`) لبوردة **ESP32 الأصلية** فقط (WROOM-32/WROVER لاحتياجها إلى Classic Bluetooth HFP):
+
+- **كابل USB OTG (`bridge_usb.c` ↔ `BoardUsb.kt`):** UART0 بسرعة `921600` بإطارات `A5 5A | len (2B LE) | payload | CRC-8`. يوقف الواي فاي أثناء المكالمة (من `usb_task` على Core 1 مع مهلة 15 ثانية قبل التشغيل بعد الإغلاق) لتفريغ الهوائي لـ Bluetooth HFP.
+- **Bluetooth HFP (`bridge_hfp.c`):** يتعرف كجهاز `"Trrn Bridge"` (8 kHz CVSD أو 16 kHz mSBC عبر HCI)، مع تعطيل `CONFIG_BTDM_CTRL_MODEM_SLEEP` وإعادة اتصال سريعة (2–5 ثوانٍ).
+- **تشخيص الأعطال:** يرسل `up`، `reset` (`esp_reset_reason()`)، و`hfp_state` ليظهر سبب أي ريستارت أو فصلة مباشرة في **"السجل"** بتطبيق الأندرويد.
+- **تحديث OTA (`bridge_ota.c` ↔ `BoardUpdater`):** عبر كابل الـ OTG أو الواي فاي (`TCP :47803`) بتحقق `SHA-256` وrollback تلقائي.
+
+---
+
+## متطلبات التشغيل والبناء
+
+### المتطلبات على الماك
 
 - **Flutter** (Dart SDK `^3.14.0`)
-- **Xcode** (for iOS build & wireless `devicectl` deploy)
+- **Xcode** (لبناء iOS والتثبيت اللاسلكي عبر `devicectl`)
 - **Android Studio / Android SDK** (`minSdk 28`, `compileSdk 36`, Java 17)
-- *(Optional)* **ESP-IDF v5.4.2** if modifying/flashing the ESP32 firmware
+- *(اختياري)* **ESP-IDF v5.4.2** لتعديل أو تفليش فيرموير الـ ESP32
 
-### First-Time Setup
+### 1. تجهيز التبعيات والفحص
 
 ```bash
 flutter pub get
-```
-
-For iOS signing, open `ios/Runner.xcworkspace` in Xcode -> **Runner** -> **Signing & Capabilities** -> select your Development Team (do not commit personal `DEVELOPMENT_TEAM` changes if collaborating).
-
-### Verify (Lint, Test, Build)
-
-```bash
 flutter analyze
 flutter test
 ```
 
-### Android (SIM Phone)
+### 2. بناء وتثبيت نسخة الأندرويد (تليفون الخط)
 
 ```bash
 flutter build apk --release
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
 
-Open **Trrn** -> choose **"تليفون الخط"** -> grant all requested permissions -> exempt from battery optimization when prompted.
+> افتح Trrn ← اختار **"تليفون الخط"** ← اسمح بكل الصلاحيات واستثناء البطارية ← لو معاك روت اضغط **"تجهيز واختبار الروت"**.
 
-### iOS (Carried Phone, Wired or Wireless via Xcode)
+### 3. بناء وتثبيت نسخة الآيفون (سلكياً أو لاسلكياً)
+
+1. افتح `ios/Runner.xcworkspace` في Xcode ← **Runner** ← **Signing & Capabilities** ← اختار حساب الـ Team الخاص بيك.
+2. ابني وثبّت:
 
 ```bash
 flutter build ios --release
-# Find device UDID:
 xcrun devicectl list devices
-# Install wirelessly or over USB:
 xcrun devicectl device install app --device <UDID> build/ios/iphoneos/Runner.app
 ```
 
-Open **Trrn** -> choose **"تليفوني اللي معايا"** -> allow Local Network, Bluetooth, Microphone, Contacts, and Notifications -> pair with the Host's 6-digit PIN.
+> افتح Trrn ← اختار **"تليفوني اللي معايا"** ← وافق على الشبكة المحلية، البلوتوث، المايكروفون، الأسماء، والإشعارات ← أدخل كود الربط المكون من 6 أرقام.
 
-### ESP32 Firmware (`firmware-phase0` branch, optional)
+### 4. بناء وتفليش فيرموير الـ ESP32 (اختياري — برانش `firmware-phase0`)
 
 ```bash
 source ~/esp/esp-idf-v5.4.2/export.sh
@@ -277,13 +281,23 @@ idf.py reconfigure build
 idf.py -p /dev/cu.usbserial-0001 flash
 ```
 
-After building new firmware, copy `build/trrn-bridge.bin` into `assets/firmware/trrn-bridge.bin` and update `assets/firmware/version.txt` on `ios-liquid-glass`.
+---
+
+## إرشادات المساهمة (Contributors)
+
+- اشتغل دايماً على فرع من `ios-liquid-glass` للتطبيق أو `firmware-phase0` للفيرموير.
+- لا تعمل commit لتعديل `DEVELOPMENT_TEAM` في `ios/Runner.xcodeproj/project.pbxproj` عشان كل مطوّر يستخدم حسابه في Xcode بدون تعارض.
+- قبل أي PR أو push شغّل:
+  ```bash
+  flutter analyze && flutter test
+  ```
+- لو عدّلت فيرموير الـ ESP32، انسخ `trrn-bridge.bin` وحدّث `assets/firmware/version.txt` على `ios-liquid-glass`.
 
 ---
 
-## Current Status & Known Limitations
+## الوضع الحالي والقيود المعروفة
 
-- **Root Two-Way Audio (`root` primary):** Implemented and ready for live testing on a rooted Android device. Downlink (`VOICE_DOWNLINK` / `VOICE_CALL`), Telecom controls, and dim overlay are standard across rooted devices; uplink injection relies on `AudioDeviceInfo.TYPE_TELEPHONY`, whose availability varies by SoC/Audio HAL. Use **"تجهيز واختبار الروت"** and **"السجل"** on the target rooted phone to verify `TYPE_TELEPHONY` or inspect `/proc/asound/pcm` if an ALSA/`tinymix` mixer path is needed for that chipset.
-- **Carrier SMS on US Carrier-Locked Phones:** Tested US T-Mobile `SM-G998U` failed to receive/send certain local shortcodes (e.g., WE Egypt) and has a locked bootloader; a non-US rootable Android device is recommended for the SIM phone.
-- **iOS Background Wake:** Requires iOS `bluetooth-central` + `voip` permissions and NOT force-quitting Trrn from the app switcher.
-- **ESP32 OTG Stability:** Firmware `1.9.3` eliminates BT modem sleep and Wi-Fi contention during calls, though phone OTG power limits can still cause brownout resets on weak cables/ports (logged in the Host app's **السجل** screen as `ضعف كهربا/Brownout`).
+- **الصوت بالروت (`root` الأساسي):** التنفيذ مكتمل وجاهز للتجربة الفعلية على موبايل أندرويد عليه Root. الصوت الوارد (`VOICE_DOWNLINK` / `VOICE_CALL`) والتحكم والـ Overlay قياسيون على معظم الأجهزة، بينما إرسال صوتك (`AudioDeviceInfo.TYPE_TELEPHONY`) يعتمد على دعم الـ Audio HAL للجهاز. لو جهاز معيّن لم يُظهر `TYPE_TELEPHONY`، مخرجات **"تجهيز واختبار الروت"** و`/proc/asound/pcm` في السجل تحدد مسار الـ ALSA/`tinymix` المطلوب له.
+- **الأجهزة الأمريكية المقفولة على شركات الاتصالات (مثل US T-Mobile `SM-G998U`):** قد تعاني من حجب رسائل الشورت كود المحلية (مثل WE) وقفل الـ Bootloader؛ يُنصح بجهاز أندرويد غير أمريكي قابل للروت.
+- **إيقاظ الخلفية على الآيفون:** يتطلب عدم قفل التطبيق بـ force-quit من مبدّل التطبيقات.
+- **استقرار ESP32 على الـ OTG:** نسخة `1.9.3` تعالج تعارض الواي فاي والـ Modem Sleep، لكن ضعف تيار الـ OTG في بعض الهواتف أو الكابلات قد يسبب brownout reset (يظهر بوضوح في **"السجل"**).
