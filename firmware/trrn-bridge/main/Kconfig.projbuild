@@ -1,0 +1,15 @@
+menu "Trrn bridge"
+
+config TRRN_WIFI_SSID
+    string "Wi-Fi name (the SIM phone's hotspot or your home Wi-Fi)"
+    default "Trrn"
+
+config TRRN_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default "trrn12345"
+
+config TRRN_BT_NAME
+    string "Bluetooth name shown on the phone"
+    default "Trrn Bridge"
+
+endmenu

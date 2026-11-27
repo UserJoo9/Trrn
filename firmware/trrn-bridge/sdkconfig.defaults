@@ -1,0 +1,42 @@
+# Trrn bridge: original ESP32 only (Classic Bluetooth is required for HFP).
+CONFIG_IDF_TARGET="esp32"
+
+# Bluetooth: Classic only for now (BLE/ANCS comes with the iPhone-as-SIM direction).
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLE_ENABLED=n
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=1
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=y
+CONFIG_BT_HFP_ENABLE=y
+# Setup commands over the same Bluetooth link (bridge_spp.c).
+CONFIG_BT_SPP_ENABLED=y
+CONFIG_BT_HFP_CLIENT_ENABLE=y
+CONFIG_BT_HFP_WBS_ENABLE=y
+
+# Route call audio through the CPU (HCI) instead of the PCM pins,
+# so it can be sent over Wi-Fi.
+CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI=y
+CONFIG_BT_HFP_AUDIO_DATA_PATH_HCI=y
+
+# Keep Bluetooth Classic radio clock awake during calls so link supervision
+# does not time out mid-call; the board is USB-powered anyway.
+CONFIG_BTDM_CTRL_MODEM_SLEEP=n
+
+# Wi-Fi and Bluetooth share the radio.
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# More room for Bluetooth + Wi-Fi together.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_HZ=1000
+# Two app slots so the phone can update the board over Wi-Fi (see partitions.csv);
+# a new version that fails to start goes back to the previous one.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# The serial port is also the USB cable link to the SIM phone (bridge_usb.c).
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
+# Keep receiving on the cable while flash is being written (updates).
+CONFIG_UART_ISR_IN_IRAM=y
