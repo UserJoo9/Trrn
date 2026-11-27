@@ -8,8 +8,7 @@
 
 **English** · [العربية](README.ar.md)
 
-[![Android APK](https://github.com/UserJoo9/Trrn/actions/workflows/android-apk.yml/badge.svg)](https://github.com/UserJoo9/Trrn/actions/workflows/android-apk.yml)
-[![ESP32 firmware](https://github.com/UserJoo9/Trrn/actions/workflows/firmware.yml/badge.svg)](https://github.com/UserJoo9/Trrn/actions/workflows/firmware.yml)
+[![Build & Release](https://github.com/UserJoo9/Trrn/actions/workflows/build.yml/badge.svg)](https://github.com/UserJoo9/Trrn/actions/workflows/build.yml)
 ![Flutter](https://img.shields.io/badge/Flutter-Dart%203.14+-02569B?logo=flutter&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-API%2028%2B-3DDC84?logo=android&logoColor=white)
 ![iOS](https://img.shields.io/badge/iOS-15%2B%20%C2%B7%20CallKit%20%C2%B7%20Liquid%20Glass-000000?logo=apple&logoColor=white)
@@ -146,8 +145,7 @@ firmware/
 └── trrn-bridge/                  # ESP-IDF v5.4.2 C project (HFP, USB, UDP, OTA)
 
 .github/workflows/
-├── android-apk.yml               # Android APK CI build
-└── firmware.yml                  # ESP32 trrn-bridge CI build
+└── build.yml                     # CI/CD: ESP32 firmware, Android APK, iOS IPA & rolling release
 ```
 
 ---
@@ -280,6 +278,14 @@ cd firmware/trrn-bridge
 idf.py reconfigure build
 idf.py -p /dev/cu.usbserial-0001 flash
 ```
+
+### 5. Automated GitHub Actions Builds (`main`)
+
+Every push to `main` runs [`.github/workflows/build.yml`](.github/workflows/build.yml) and updates the rolling **`latest`** GitHub Release + workflow artifacts with all three outputs:
+
+- `trrn-android.apk` — Android Host/Client release APK
+- `trrn-ios-unsigned.ipa` (or signed `trrn-ios.ipa` if `IOS_P12_BASE64`, `IOS_P12_PASSWORD`, `IOS_PROVISION_BASE64`, and `IOS_TEAM_ID` secrets are set in repo settings) — installable via AltStore/SideStore/Sideloadly when unsigned
+- `trrn-bridge.bin` & `trrn-bridge-merged.bin` — ESP32 app/OTA and full 4MB flash binaries
 
 ---
 

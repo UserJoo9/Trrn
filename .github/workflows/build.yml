@@ -1,0 +1,209 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    name: ESP32 Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.2
+          target: esp32
+          path: firmware/trrn-bridge
+          command: idf.py build && idf.py merge-bin -o trrn-bridge-merged.bin
+      - name: Stage firmware binaries
+        run: |
+          mkdir -p dist
+          cp firmware/trrn-bridge/build/trrn-bridge.bin dist/trrn-bridge.bin
+          cp firmware/trrn-bridge/build/trrn-bridge-merged.bin dist/trrn-bridge-merged.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trrn-firmware
+          path: dist/
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --release
+      - name: Stage APK
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/trrn-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trrn-android
+          path: dist/trrn-android.apk
+
+  ios:
+    name: iOS IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print Xcode & SDK info
+        run: xcodebuild -version && xcodebuild -showsdks
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build IPA (signed when secrets configured, otherwise unsigned)
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          if [ -n "${IOS_P12_BASE64:-}" ] && [ -n "${IOS_P12_PASSWORD:-}" ] && [ -n "${IOS_PROVISION_BASE64:-}" ] && [ -n "${IOS_TEAM_ID:-}" ]; then
+            echo "Apple signing secrets detected — building signed IPA"
+            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PASS="trrn-ci-$(date +%s)"
+            P12_PATH="$RUNNER_TEMP/cert.p12"
+            PROV_PATH="$RUNNER_TEMP/profile.mobileprovision"
+            EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+
+            echo "$IOS_P12_BASE64" | base64 --decode > "$P12_PATH"
+            echo "$IOS_PROVISION_BASE64" | base64 --decode > "$PROV_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$P12_PATH" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            security cms -D -i "$PROV_PATH" > "$RUNNER_TEMP/profile.plist"
+            PROV_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+            PROV_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+            cp "$PROV_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROV_UUID}.mobileprovision"
+
+            SIGN_METHOD="${IOS_EXPORT_METHOD:-development}"
+            if [ "$SIGN_METHOD" = "ad-hoc" ] || [ "$SIGN_METHOD" = "app-store" ] || [ "$SIGN_METHOD" = "release-testing" ]; then
+              SIGN_IDENTITY="Apple Distribution"
+            else
+              SIGN_IDENTITY="Apple Development"
+            fi
+
+            cat > "$EXPORT_PLIST" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${SIGN_METHOD}</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>app.trrn.trrn</key>
+              <string>${PROV_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+
+            flutter build ios --release --no-codesign
+            xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+              -sdk iphoneos -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+              DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROV_NAME" \
+              archive
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+              -exportOptionsPlist "$EXPORT_PLIST" \
+              -exportPath "$RUNNER_TEMP/ipa"
+            IPA_FILE=$(find "$RUNNER_TEMP/ipa" -maxdepth 1 -name '*.ipa' | head -n 1)
+            cp "$IPA_FILE" "$GITHUB_WORKSPACE/dist/trrn-ios.ipa"
+          else
+            echo "No Apple signing secrets configured — building unsigned sideloadable IPA"
+            flutter build ios --release --no-codesign
+            mkdir -p build/ios/ipa/Payload
+            cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+            (cd build/ios/ipa && zip -qry "$GITHUB_WORKSPACE/dist/trrn-ios-unsigned.ipa" Payload)
+          fi
+      - name: Cleanup signing temp files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/build.keychain-db" "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist" "$RUNNER_TEMP/ExportOptions.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trrn-ios
+          path: dist/*.ipa
+
+  release:
+    name: Publish Latest Release
+    needs: [firmware, android, ios]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Update rolling latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+          TAG="latest"
+          TITLE="Trrn Latest (${GITHUB_SHA::7})"
+          NOTES="Automatic build from \`main\` (\`${GITHUB_SHA}\`):
+          - \`trrn-android.apk\` — Android Host/Client APK
+          - \`trrn-ios-unsigned.ipa\` / \`trrn-ios.ipa\` — iOS IPA (install via AltStore/SideStore/Sideloadly when unsigned, or directly when Apple signing secrets are configured)
+          - \`trrn-bridge.bin\` — ESP32 app/OTA binary
+          - \`trrn-bridge-merged.bin\` — ESP32 full 4MB flash image"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for asset in trrn-ios.ipa trrn-ios-unsigned.ipa; do
+              if [ ! -f "dist/$asset" ]; then
+                gh release delete-asset "$TAG" "$asset" --yes 2>/dev/null || true
+              fi
+            done
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/* --prerelease --title "$TITLE" --notes "$NOTES"
+          fi
