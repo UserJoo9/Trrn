@@ -88,11 +88,10 @@ flowchart LR
 
 | Branch | Purpose |
 | --- | --- |
-| `ios-liquid-glass` | **Active app branch:** Android Host (Root two-way audio, Shizuku, optional ESP32 USB/Wi-Fi, Telecom companion, BLE beacon) + iOS Client (CallKit, SwiftUI Liquid Glass UI, `AVAudioEngine`, BLE wake) + bundled ESP32 binary (`assets/firmware/`). |
+| `main` | **Primary app branch:** Android Host (Root two-way audio, Shizuku, optional ESP32 USB/Wi-Fi, Telecom companion, BLE beacon) + iOS Client (CallKit, SwiftUI Liquid Glass UI, `AVAudioEngine`, BLE wake) + bundled ESP32 binary (`assets/firmware/`). |
 | `firmware-phase0` | **ESP32 firmware branch:** C source for the optional Classic Bluetooth HFP bridge (`firmware/trrn-bridge/`), built with ESP-IDF v5.4. |
-| `main` | Initial phase-0 demo baseline. |
 
-### Key Files (`ios-liquid-glass`)
+### Key Files (`main`)
 
 ```text
 lib/
@@ -279,10 +278,10 @@ idf.py -p /dev/cu.usbserial-0001 flash
 
 ## Contributing Guidelines
 
-- Branch from `ios-liquid-glass` for app work or `firmware-phase0` for ESP32 firmware.
+- Branch from `main` for app work or `firmware-phase0` for ESP32 firmware.
 - Do not commit personal `DEVELOPMENT_TEAM` edits in `ios/Runner.xcodeproj/project.pbxproj`.
 - Run `flutter analyze && flutter test` before opening a PR or pushing.
-- When updating firmware, copy `build/trrn-bridge.bin` to `assets/firmware/trrn-bridge.bin` and bump `assets/firmware/version.txt` on `ios-liquid-glass`.
+- When updating firmware, copy `build/trrn-bridge.bin` to `assets/firmware/trrn-bridge.bin` and bump `assets/firmware/version.txt` on `main`.
 
 ---
 

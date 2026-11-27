@@ -88,11 +88,10 @@ flowchart LR
 
 | البرانش | الدور |
 | --- | --- |
-| `ios-liquid-glass` | **البرانش الرئيسي النشط للتطبيق:** تطبيق الأندرويد والآيفون، وضع الروت الأساسي، شاشات SwiftUI Liquid Glass، CallKit، BLE wake، وفيرموير البوردة المدمج `1.9.3` في `assets/firmware/`. |
+| `main` | **البرانش الرئيسي للتطبيق:** تطبيق الأندرويد والآيفون، وضع الروت الأساسي، شاشات SwiftUI Liquid Glass، CallKit، BLE wake، وفيرموير البوردة المدمج `1.9.3` في `assets/firmware/`. |
 | `firmware-phase0` | **برانش فيرموير البوردة:** كود لغة C لبوردة ESP32 (`firmware/trrn-bridge/`) المبني بـ ESP-IDF v5.4. |
-| `main` | نسخة الديمو الأولية. |
 
-### خريطة الملفات (`ios-liquid-glass`)
+### خريطة الملفات (`main`)
 
 ```text
 lib/
@@ -285,13 +284,13 @@ idf.py -p /dev/cu.usbserial-0001 flash
 
 ## إرشادات المساهمة (Contributors)
 
-- اشتغل دايماً على فرع من `ios-liquid-glass` للتطبيق أو `firmware-phase0` للفيرموير.
+- اشتغل دايماً على فرع من `main` للتطبيق أو `firmware-phase0` للفيرموير.
 - لا تعمل commit لتعديل `DEVELOPMENT_TEAM` في `ios/Runner.xcodeproj/project.pbxproj` عشان كل مطوّر يستخدم حسابه في Xcode بدون تعارض.
 - قبل أي PR أو push شغّل:
   ```bash
   flutter analyze && flutter test
   ```
-- لو عدّلت فيرموير الـ ESP32، انسخ `trrn-bridge.bin` وحدّث `assets/firmware/version.txt` على `ios-liquid-glass`.
+- لو عدّلت فيرموير الـ ESP32، انسخ `trrn-bridge.bin` وحدّث `assets/firmware/version.txt` على `main`.
 
 ---
 
