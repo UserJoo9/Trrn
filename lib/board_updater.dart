@@ -73,9 +73,15 @@ class BoardUpdater extends ChangeNotifier {
     _set('sending', 'ببعت النسخة $bundledVersion للبوردة...', 0);
     if (board.cableUp) {
       final ok = await _overCable(board, image, sha256.convert(image).bytes);
-      if (!ok) return;
-      await _waitForVersion(board);
-      return;
+      if (ok) {
+        await _waitForVersion(board);
+        return;
+      }
+      // If the board is also reachable on Wi-Fi (e.g. 1.9.3 USB task panic),
+      // wait briefly for it to come back and fall back to Wi-Fi TCP OTA.
+      if (address == null) return;
+      _set('sending', 'تحديث الكابل فشل، بحاول بالواي فاي...', 0);
+      await Future<void>.delayed(const Duration(seconds: 4));
     }
 
     Socket? socket;
@@ -112,15 +118,26 @@ class BoardUpdater extends ChangeNotifier {
     }
 
     try {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+      board.command('COEX:WIFI');
+      _set('sending', 'البوردة بتجهّز مساحة التحديث (ثواني)...', 0);
       socket.write('TRRN-OTA ${image.length} $hash\n');
-      final ready = await next(const Duration(seconds: 10));
+      // Firmware <= 1.9.3 erases the full OTA slot synchronously before
+      // sending READY, which can take 12-25s over Wi-Fi.
+      final ready = await next(const Duration(seconds: 45));
       if (ready != 'READY') {
-        _set('failed', _why(ready));
+        _set(
+          'failed',
+          ready == null
+              ? 'البوردة اتأخرت في تجهيز مساحة التحديث. جرّب تاني أو وصّلها بكابل OTG.'
+              : _why(ready),
+        );
         return;
       }
-      // Send while reading the board's progress lines.
+      _set('sending', 'ببعت النسخة $bundledVersion للبوردة...', 0);
+      // Send in 4 KB chunks matching bridge_ota.c while reading progress lines.
       final sending = () async {
-        const chunk = 16384;
+        const chunk = 4096;
         for (var i = 0; i < image.length; i += chunk) {
           socket!.add(
             Uint8List.sublistView(
@@ -134,7 +151,7 @@ class BoardUpdater extends ChangeNotifier {
       }();
       String? last;
       while (true) {
-        final line = await next(const Duration(seconds: 30));
+        final line = await next(const Duration(seconds: 45));
         if (line == null) break;
         if (line.startsWith('PROGRESS ')) {
           final done = int.tryParse(line.substring(9)) ?? 0;
@@ -150,10 +167,16 @@ class BoardUpdater extends ChangeNotifier {
       }
       await sending.catchError((_) {});
       if (last != 'OK') {
-        _set('failed', _why(last));
+        _set(
+          'failed',
+          last == null
+              ? 'الاتصال بالبوردة اتقطع أثناء الإرسال (${(progress * 100).round()}٪). جرّب تاني.'
+              : _why(last),
+        );
         return;
       }
     } finally {
+      board.command('COEX:BAL');
       await sub.cancel();
       socket.destroy();
     }

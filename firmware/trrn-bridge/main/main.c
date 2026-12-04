@@ -18,9 +18,12 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    power_start();
+    /* The USB cable link first: its UART buffers (8 KB + 4 KB) need one
+     * large free block, which Wi-Fi and Bluetooth start-up break up. */
+    serial_start();
     net_start();
     hfp_start();
-    serial_start();
     ota_start();
     ESP_LOGI(TRRN_TAG, "Trrn bridge %s running", TRRN_FW_VERSION);
 }

@@ -29,6 +29,14 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 # More room for Bluetooth + Wi-Fi together.
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_FREERTOS_HZ=1000
+# Power management: dynamic CPU scaling (160 -> 40 MHz) & tickless idle when
+# no call is active; full performance & Wi-Fi active locks are acquired before
+# the first audio frame arrives so call audio quality is untouched.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+# Keep non-ISR FreeRTOS and ringbuffer functions in flash so BT+Wi-Fi+PM fit in IRAM.
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 # Two app slots so the phone can update the board over Wi-Fi (see partitions.csv);
 # a new version that fails to start goes back to the previous one.
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -40,3 +48,10 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
 # Keep receiving on the cable while flash is being written (updates).
 CONFIG_UART_ISR_IN_IRAM=y
+
+# Fewer Wi-Fi buffers so the USB cable link's UART buffers fit next to Wi-Fi
+# and Bluetooth (1.9.4 at first ran out at boot). Wi-Fi is off during calls
+# on the cable, and one 16 kHz audio stream needs far fewer.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16

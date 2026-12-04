@@ -34,6 +34,8 @@ static char s_number[32];
 
 static void emit_call_event(void)
 {
+    bool in_call = s_call_setup != 0 || s_call_active != 0;
+    power_set_call(in_call, s_audio_rate != 0);
     const char *state = "idle";
     if (s_call_setup == ESP_HF_CALL_SETUP_STATUS_INCOMING) {
         state = "ringing";
@@ -258,6 +260,7 @@ static void adapt_target(int max_gap_ms)
 static void audio_open(int rate)
 {
     s_audio_rate = rate;
+    power_set_call(true, true);
     portENTER_CRITICAL(&s_jb_lock);
     s_jb_head = s_jb_fill = 0;
     s_jb_playing = false;
@@ -282,6 +285,7 @@ static void audio_open(int rate)
 static void audio_close(void)
 {
     s_audio_rate = 0;
+    power_set_call(s_call_setup != 0 || s_call_active != 0, false);
     usb_call_audio(false);
     net_send_event("{\"t\":\"audio\",\"rate\":0}");
 }
@@ -461,7 +465,7 @@ static void reconnect_task(void *arg)
 {
     TickType_t last_try = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        vTaskDelay(pdMS_TO_TICKS(s_slc_connected ? 5000 : 2000));
         TickType_t now = xTaskGetTickCount();
         if (!s_slc_connected && esp_bt_gap_get_bond_device_num() > 0 &&
             now >= s_reconnect_at && now - last_try >= pdMS_TO_TICKS(5000)) {
