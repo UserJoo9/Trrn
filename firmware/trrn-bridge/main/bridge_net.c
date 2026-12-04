@@ -185,23 +185,8 @@ int net_stats_json(char *out, size_t size)
 }
 
 /* PS:NONE / PS:MIN / PS:MAX and COEX:BT / COEX:WIFI / COEX:BAL, to tune a
- * live call. */
-/* Wi-Fi power save. Off by default: with modem sleep the hotspot holds
- * packets for the board until its next beacon, so audio from the app came in
- * bursts 150-800 ms apart (ping from the SIM phone: avg 86 ms, max 312 ms;
- * with it off: avg 12-16 ms, max 50-70 ms). "PS:MIN" brings it back; the
- * choice is saved (NVS "trrn"/"ps"). */
-static wifi_ps_type_t saved_ps(void)
-{
-    uint8_t v = WIFI_PS_NONE;
-    nvs_handle_t h;
-    if (nvs_open("trrn", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "ps", &v);
-        nvs_close(h);
-    }
-    return v <= WIFI_PS_MAX_MODEM ? (wifi_ps_type_t)v : WIFI_PS_NONE;
-}
-
+ * live call. Default Eco mode manages PS automatically (MAX_MODEM when idle,
+ * NONE during calls). */
 static esp_err_t set_ps(wifi_ps_type_t ps)
 {
     esp_err_t err = esp_wifi_set_ps(ps);
@@ -318,7 +303,7 @@ static void apply_wifi(const char *ssid, const char *pass)
     wifi_config_t wc = {0};
     strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
     strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
-    wc.sta.listen_interval = 1;
+    wc.sta.listen_interval = 3;
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     s_connecting_since = xTaskGetTickCount();
@@ -330,16 +315,20 @@ void net_status_json(char *out, size_t size)
     char bt[128];
     hfp_describe_state(bt, sizeof(bt));
     wifi_ap_record_t ap = {0};
-    int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+    int rssi = usb_wifi_stopped() ? 0 : (esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0);
     snprintf(out, size,
              "{\"t\":\"status\",\"fw\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"fallback\":%d,\"rssi\":%d,"
-             "\"wifi_err\":%d,\"up\":%lld,\"reset\":%d,%s}",
+             "\"wifi_err\":%d,\"up\":%lld,\"reset\":%d,\"eco\":%d,%s}",
              TRRN_FW_VERSION, s_ssid, s_ip, s_using_fallback, rssi, s_wifi_err, esp_timer_get_time() / 1000000,
-             (int)esp_reset_reason(), bt);
+             (int)esp_reset_reason(), power_eco() ? 1 : 0, bt);
 }
 
 void net_scan_json(char *out, size_t size)
 {
+    power_set_scan(true);
+    if (usb_wifi_stopped()) {
+        vTaskDelay(pdMS_TO_TICKS(400));
+    }
     wifi_scan_config_t cfg = {.show_hidden = false};
     size_t n = snprintf(out, size, "{\"t\":\"scan\",\"list\":[");
     /* A scan is refused while the station is busy trying to join: stop
@@ -380,6 +369,7 @@ void net_scan_json(char *out, size_t size)
         s_scanning = false;
         esp_wifi_connect();
     }
+    power_set_scan(false);
 }
 
 /* One packet from the app, over UDP (from = sender) or the USB cable
@@ -502,8 +492,10 @@ static void beacon_task(void *arg)
     };
     char msg[96];
     while (true) {
-        snprintf(msg, sizeof(msg), "TRRN-BRIDGE v1 %s port=%d", CONFIG_TRRN_BT_NAME, TRRN_AUDIO_PORT);
-        sendto(sock, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+        if (!usb_wifi_stopped()) {
+            snprintf(msg, sizeof(msg), "TRRN-BRIDGE v1 %s port=%d", CONFIG_TRRN_BT_NAME, TRRN_AUDIO_PORT);
+            sendto(sock, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+        }
         /* Forget an app that has gone quiet for 30 s. */
         if (s_has_peer && xTaskGetTickCount() - s_last_heard > pdMS_TO_TICKS(30000)) {
             s_has_peer = false;
@@ -512,7 +504,7 @@ static void beacon_task(void *arg)
          * fixed over Bluetooth): try the factory hotspot "Trrn" for a minute,
          * then the saved network again, and so on. */
         TickType_t waiting = xTaskGetTickCount() - s_connecting_since;
-        if (s_has_saved && !s_ip[0]) {
+        if (!usb_wifi_stopped() && s_has_saved && !s_ip[0]) {
             if (!s_using_fallback && waiting > pdMS_TO_TICKS(120000)) {
                 ESP_LOGW(TRRN_TAG, "could not join \"%s\", trying the hotspot \"%s\"", s_ssid,
                          CONFIG_TRRN_WIFI_SSID);
@@ -530,7 +522,8 @@ static void beacon_task(void *arg)
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        int delay_ms = (power_eco() && !power_in_call() && (s_has_peer || usb_wifi_stopped())) ? 6000 : 2000;
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }
 }
 
@@ -552,6 +545,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
         s_wifi_err = 0;
         ESP_LOGI(TRRN_TAG, "Wi-Fi connected to \"%s\", IP %s", s_ssid, s_ip);
+        power_sync();
     }
 }
 
@@ -575,8 +569,10 @@ void net_start(void)
     }
     apply_wifi(ssid, pass);
     ESP_ERROR_CHECK(esp_wifi_start());
-    wifi_ps_type_t ps = saved_ps();
-    ESP_LOGI(TRRN_TAG, "Wi-Fi power save %d: %s", ps, esp_err_to_name(esp_wifi_set_ps(ps)));
+    power_sync();
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    esp_wifi_get_ps(&ps);
+    ESP_LOGI(TRRN_TAG, "Wi-Fi power save %d (eco=%d)", ps, power_eco());
 
     s_up_rb = xRingbufferCreate(4096, RINGBUF_TYPE_BYTEBUF);
     xTaskCreatePinnedToCore(udp_task, "trrn_udp", 7168, NULL, 10, NULL, 1);

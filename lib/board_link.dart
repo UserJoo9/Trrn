@@ -49,6 +49,15 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
   /// 0 without a call audio link, else 8000 or 16000.
   int audioRate = 0;
 
+  /// Whether ESP32 Eco low-power mode is enabled (scales CPU & Wi-Fi PS when idle).
+  bool eco = true;
+
+  void setEco(bool on) {
+    eco = on;
+    notifyListeners();
+    command(on ? 'ECO:1' : 'ECO:0');
+  }
+
   /// Firmware update steps from the board over the cable (BoardUpdater).
   void Function(Map<String, Object?> event)? onOta;
 
@@ -236,13 +245,18 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
     var tick = 0;
     var wasFound = false;
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (onOta != null) return;
       // If USB dropped transiently while still attached & permitted, reopen silently.
       if (usb == 'none') {
         _usbMethods.invokeMethod('reopenIfPermitted').catchError((_) {});
       }
-      // Hello keeps the board sending its audio here; STATUS now and then.
-      _send(Uint8List.fromList([0x48]));
-      if (tick++ % 5 == 0) command('STATUS');
+      tick++;
+      // During calls send hello every 2 s; when idle send every 4 s so the
+      // ESP32 radio stays asleep longer in Eco mode.
+      if (audioRate != 0 || tick.isEven) {
+        _send(Uint8List.fromList([0x48]));
+      }
+      if (tick % 5 == 0) command('STATUS');
       if (found != wasFound) {
         wasFound = found;
         notifyListeners();
@@ -348,6 +362,7 @@ class BoardLink extends ChangeNotifier implements BoardTransport {
         bluetooth = '${e['bt'] ?? bluetooth}';
         audioRate = (e['audio_rate'] as num?)?.toInt() ?? audioRate;
         wifiErr = (e['wifi_err'] as num?)?.toInt() ?? 0;
+        if (e.containsKey('eco')) eco = e['eco'] == 1 || e['eco'] == true;
       case 'phone':
         final prevBt = bluetooth;
         bluetooth = e['state'] == 'connected' ? 'connected' : 'known';

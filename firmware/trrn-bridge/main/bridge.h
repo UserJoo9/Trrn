@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.9.3"
+#define TRRN_FW_VERSION "1.9.4"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */
@@ -67,6 +67,18 @@ void net_start(void);
 void net_send_audio(const uint8_t *pcm, size_t len);
 void net_send_event(const char *json);
 bool net_has_peer(void);
+
+/* bridge_power.c */
+void power_start(void);
+void power_set_eco(bool on);
+bool power_eco(void);
+bool power_in_call(void);
+void power_set_call(bool active, bool audio_open);
+void power_set_usb(bool active);
+void power_set_ota(bool active);
+void power_set_scan(bool active);
+void power_sync(void);
+bool power_want_wifi_off(void);
 
 /* bridge_cmd.c: one place for commands from UDP and from the USB serial port:
  * ANSWER, HANGUP, DIAL:<n>, STATUS, WIFI:<ssid>\t<password>, WIFI:CLEAR, REBOOT.
