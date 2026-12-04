@@ -95,7 +95,6 @@ static void set_active(bool on)
         return;
     }
     s_active = on;
-    power_set_usb(on);
     if (on) {
         /* Log lines would land in the middle of frames: keep only errors. */
         ESP_LOGI(TRRN_TAG, "SIM phone on the USB cable");
@@ -119,18 +118,14 @@ void usb_call_audio(bool open)
 
 static void sync_wifi_state(void)
 {
-    bool want_off = power_want_wifi_off();
-    if (want_off && !s_wifi_off) {
+    if (s_want_wifi_off && s_active && !s_wifi_off) {
         s_wifi_off = esp_wifi_stop() == ESP_OK;
-    } else if (!want_off && s_wifi_off) {
-        /* While on the cable, wait 15 s after call close before bringing Wi-Fi
-         * back so a brief SCO/HFP glitch does not cause a startup spike (unless
-         * Eco is off or scan/OTA specifically requested Wi-Fi). */
-        if (!s_active || !s_want_wifi_off || !power_eco() ||
-            xTaskGetTickCount() - s_audio_closed_at > pdMS_TO_TICKS(15000)) {
+    } else if (!s_want_wifi_off && s_wifi_off) {
+        /* While on the cable, wait 15 s before bringing Wi-Fi back so a brief
+         * SCO/HFP glitch does not cause a Wi-Fi startup current spike. */
+        if (!s_active || xTaskGetTickCount() - s_audio_closed_at > pdMS_TO_TICKS(15000)) {
             s_wifi_off = false;
             esp_wifi_start();
-            power_sync();
         }
     }
 }
@@ -246,5 +241,5 @@ static bool install(void)
 void usb_start(void)
 {
     s_tx_lock = xSemaphoreCreateMutex();
-    xTaskCreatePinnedToCore(usb_task, "trrn_usb", 8192, NULL, 12, NULL, 1);
+    xTaskCreatePinnedToCore(usb_task, "trrn_usb", 4096, NULL, 12, NULL, 1);
 }

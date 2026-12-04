@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "esp_coexist.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -49,18 +48,10 @@ static bool read_line(int sock, char *line, size_t size)
     return true;
 }
 
-static void set_coex_wifi(bool prefer_wifi)
-{
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-    esp_coex_preference_set(prefer_wifi ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
-#pragma GCC diagnostic pop
-}
-
 static void handle(int sock)
 {
     char line[120];
-    struct timeval tv = {.tv_sec = 30};
+    struct timeval tv = {.tv_sec = 15};
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     if (!read_line(sock, line, sizeof(line))) {
         return;
@@ -81,13 +72,11 @@ static void handle(int sock)
         return;
     }
     esp_ota_handle_t ota;
-    if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) {
+    if (esp_ota_begin(slot, size, &ota) != ESP_OK) {
         reply(sock, "ERR could not prepare the update slot");
         return;
     }
     ESP_LOGI(TRRN_TAG, "update: receiving %lu bytes into %s", size, slot->label);
-    power_set_ota(true);
-    set_coex_wifi(true);
     reply(sock, "READY");
 
     mbedtls_sha256_context sha;
@@ -122,8 +111,6 @@ static void handle(int sock)
     mbedtls_sha256_free(&sha);
     if (!ok) {
         esp_ota_abort(ota);
-        power_set_ota(false);
-        set_coex_wifi(false);
         reply(sock, "ERR transfer interrupted");
         return;
     }
@@ -133,16 +120,12 @@ static void handle(int sock)
     }
     if (strcasecmp(hex, want_hex) != 0) {
         esp_ota_abort(ota);
-        power_set_ota(false);
-        set_coex_wifi(false);
         reply(sock, "ERR checksum mismatch");
         ESP_LOGW(TRRN_TAG, "update: checksum mismatch");
         return;
     }
     /* esp_ota_end also checks the image (header, app checksum). */
     if (esp_ota_end(ota) != ESP_OK || esp_ota_set_boot_partition(slot) != ESP_OK) {
-        power_set_ota(false);
-        set_coex_wifi(false);
         reply(sock, "ERR the image is not a valid bridge firmware");
         return;
     }
@@ -227,7 +210,6 @@ static void usb_ota_abort(const char *why)
         mbedtls_sha256_free(&s_usb_sha);
     }
     s_usb_busy = false;
-    power_set_ota(false);
     ota_event("err", why);
 }
 
@@ -261,7 +243,6 @@ void ota_usb_packet(const uint8_t *p, int n)
         mbedtls_sha256_init(&s_usb_sha);
         mbedtls_sha256_starts(&s_usb_sha, 0);
         s_usb_busy = true;
-        power_set_ota(true);
         ota_event("ready", "");
     } else if (step == 'D' && n >= 6 && s_usb_busy) {
         uint32_t off = p[2] | (p[3] << 8) | (p[4] << 16) | ((uint32_t)p[5] << 24);

@@ -270,20 +270,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              _Header('٣. توفير الطاقة'),
-              Card.outlined(
-                child: SwitchListTile(
-                  secondary: const Icon(Icons.bolt_outlined),
-                  title: const Text('وضع توفير الطاقة (Eco)'),
-                  subtitle: const Text(
-                    'يقلّل استهلاك البوردة في وضع الانتظار ويرجع لأعلى أداء قبل المكالمة تلقائياً بدون أي تأثير على الصوت',
-                  ),
-                  value: board.eco,
-                  onChanged: board.reachable ? board.setEco : null,
-                ),
-              ),
-              const SizedBox(height: 24),
-              _Header('٤. إعادة تشغيل'),
+              _Header('٣. إعادة تشغيل'),
               Card.outlined(
                 child: ListTile(
                   leading: const Icon(Icons.restart_alt),
@@ -295,7 +282,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              _Header('٥. تحديث البوردة'),
+              _Header('٤. تحديث البوردة'),
               _UpdateCard(host: host),
               if (_result != null) ...[
                 const SizedBox(height: 16),

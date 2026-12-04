@@ -116,6 +116,19 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
               const SizedBox(height: 24),
               const _SectionHeader('طريقة الصوت'),
               _AudioMethodCard(host: _host),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => BoardSetupScreen(host: _host),
+                    ),
+                  ),
+                  icon: const Icon(Icons.memory_outlined),
+                  label: const Text('إعداد بوردة ESP'),
+                ),
+              ),
             ],
           ),
         );
