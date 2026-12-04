@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -11,6 +12,7 @@ import '../ui/incall_ui.dart';
 import '../ui/messages_ui.dart';
 import '../ui/phone_views.dart';
 import '../ui/sim_ui.dart';
+import 'recordings_screen.dart';
 
 /// The screen on the phone the user carries.
 class ClientScreen extends StatefulWidget {
@@ -22,7 +24,8 @@ class ClientScreen extends StatefulWidget {
   State<ClientScreen> createState() => _ClientScreenState();
 }
 
-class _ClientScreenState extends State<ClientScreen> {
+class _ClientScreenState extends State<ClientScreen>
+    with WidgetsBindingObserver {
   final _client = ClientService.instance;
   late final _inCall = NativeInCall(_client);
   // Tabs in the Phone app's order: recents, contacts, keypad, then messages.
@@ -81,15 +84,51 @@ class _ClientScreenState extends State<ClientScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _client.appInForeground = true;
     // Demo limitation: iOS suspends the app in the background, so keep it open.
-    WakelockPlus.enable();
-    _client.init();
+    if (Platform.isIOS) WakelockPlus.enable();
+    _client.onOpenMessages = _handleOpenMessages;
+    _client.init().then((_) {
+      if (Platform.isAndroid) _client.requestPermissions();
+      _checkPendingOpenAddress();
+    });
     _inCall;
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _client.appInForeground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.resumed) {
+      _client.refreshPermissions();
+      _checkPendingOpenAddress();
+    }
+  }
+
+  Future<void> _checkPendingOpenAddress() async {
+    final addr = await _client.consumeOpenAddress();
+    if (addr != null && mounted) _handleOpenMessages(addr);
+  }
+
+  void _handleOpenMessages(String address) {
+    if (!mounted) return;
+    setState(() => _tab = 3);
+    if (address.isNotEmpty) {
+      final thread = _client.messages.threadFor(address);
+      openChat(
+        context,
+        _client,
+        threadId: thread?.threadId ?? -1,
+        address: address,
+      );
+    }
+  }
+
+  @override
   void dispose() {
-    WakelockPlus.disable();
+    WidgetsBinding.instance.removeObserver(this);
+    _client.onOpenMessages = null;
+    if (Platform.isIOS) WakelockPlus.disable();
     _inCall.dispose();
     super.dispose();
   }
@@ -122,15 +161,29 @@ class _ClientScreenState extends State<ClientScreen> {
             title: _StatusTitle(client: _client),
             actions: [
               PopupMenuButton<String>(
-                onSelected: (v) {
+                onSelected: (v) async {
                   if (v == 'sims') showSimSettings(context, _client);
                   if (v == 'audio') _pickAudioMethod();
+                  if (v == 'recordings') {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => RecordingsScreen(client: _client),
+                      ),
+                    );
+                  }
                   if (v == 'forget') _client.forget();
-                  if (v == 'role') widget.onChangeRole();
+                  if (v == 'role') {
+                    await _client.stopBackground();
+                    widget.onChangeRole();
+                  }
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'sims', child: Text('الخطوط')),
                   PopupMenuItem(value: 'audio', child: Text('طريقة الصوت')),
+                  PopupMenuItem(
+                    value: 'recordings',
+                    child: Text('تسجيلات المكالمات'),
+                  ),
                   PopupMenuItem(value: 'forget', child: Text('فك الربط')),
                   PopupMenuItem(
                     value: 'role',
@@ -142,6 +195,19 @@ class _ClientScreenState extends State<ClientScreen> {
           ),
           body: Column(
             children: [
+              if (Platform.isAndroid && _client.missingPermissions.isNotEmpty)
+                MaterialBanner(
+                  leading: const Icon(Icons.lock_outline),
+                  content: Text(
+                    'في صلاحيات ناقصة (${_client.missingPermissions.join('، ')})',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: _client.requestPermissions,
+                      child: const Text('اسمح'),
+                    ),
+                  ],
+                ),
               if (_client.lastError != null &&
                   _client.state == LinkState.connected)
                 MaterialBanner(
@@ -387,6 +453,15 @@ class _CallView extends StatefulWidget {
 
 class _CallViewState extends State<_CallView> {
   Timer? _tick;
+  bool _showKeypad = false;
+  String _dtmfSent = '';
+
+  static const _dtmfKeys = [
+    '1', '2', '3',
+    '4', '5', '6',
+    '7', '8', '9',
+    '*', '0', '#',
+  ];
 
   @override
   void initState() {
@@ -404,76 +479,264 @@ class _CallViewState extends State<_CallView> {
   Widget build(BuildContext context) {
     final c = widget.client;
     final ringing = c.call == CallState.ringing;
+    final displayName =
+        c.callNumber.isEmpty ? 'رقم مجهول' : c.nameFor(c.callNumber);
+    final showSubNumber =
+        c.callNumber.isNotEmpty && displayName != c.callNumber;
     var label = ringing
         ? 'مكالمة جاية...'
         : c.connecting
         ? 'جاري الاتصال…'
+        : c.held
+        ? 'المكالمة على الانتظار'
         : 'المكالمة شغالة';
     if (!ringing && c.callStarted != null) {
       final d = DateTime.now().difference(c.callStarted!);
-      label =
+      final mmss =
           '${d.inMinutes.toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+      label = c.held ? '$mmss · انتظار' : mmss;
     }
     final scheme = Theme.of(context).colorScheme;
+    final speakerActive = c.audioStreaming ? c.localSpeaker : c.speakerOn;
     return Scaffold(
       backgroundColor: scheme.primaryContainer,
       body: SafeArea(
-        child: Column(
-          children: [
-            const Spacer(),
-            const Icon(Icons.person, size: 96),
-            const SizedBox(height: 16),
-            Text(
-              [
-                c.callNumber.isEmpty ? 'رقم مجهول' : c.nameFor(c.callNumber),
-                if (c.simBadge(c.callSubId).isNotEmpty)
-                  '· الخط ${c.simBadge(c.callSubId)}',
-              ].join(' '),
-              textDirection: TextDirection.ltr,
-              style: Theme.of(context).textTheme.headlineLarge,
-            ),
-            const SizedBox(height: 8),
-            Text(label, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text('عن طريق ${c.hostName}'),
-            const Spacer(),
-            if (!ringing)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: FilledButton.tonalIcon(
-                  onPressed: c.toggleSpeaker,
-                  icon: Icon(c.speakerOn ? Icons.volume_up : Icons.volume_down),
-                  label: Text(
-                    c.speakerOn
-                        ? 'سبيكر تليفون الخط: شغال'
-                        : 'سبيكر تليفون الخط: مقفول',
-                  ),
-                ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            children: [
+              const SizedBox(height: 24),
+              Text(
+                [
+                  'عن طريق ${c.hostName}',
+                  if (c.simBadge(c.callSubId).isNotEmpty)
+                    'الخط ${c.simBadge(c.callSubId)}',
+                ].join(' · '),
+                style: Theme.of(context).textTheme.bodyMedium,
               ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _RoundButton(
-                  tint: GlassTint.red,
-                  icon: Icons.call_end,
-                  symbol: 'phone.down.fill',
-                  label: ringing ? 'رفض' : 'قفل',
-                  onTap: c.hangUp,
+              const Spacer(),
+              if (!_showKeypad) ...[
+                const CircleAvatar(
+                  radius: 44,
+                  child: Icon(Icons.person, size: 48),
                 ),
-                if (ringing)
-                  _RoundButton(
-                    tint: GlassTint.green,
-                    icon: Icons.call,
-                    symbol: 'phone.fill',
-                    label: 'رد',
-                    onTap: c.answer,
+                const SizedBox(height: 16),
+                Text(
+                  displayName,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
+                if (showSubNumber) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    c.callNumber,
+                    textDirection: TextDirection.ltr,
+                    style: Theme.of(context).textTheme.bodyLarge,
                   ),
+                ],
+                const SizedBox(height: 8),
+                Text(label, style: Theme.of(context).textTheme.titleMedium),
+                if (c.recorder.recording) ...[
+                  const SizedBox(height: 6),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.fiber_manual_record, size: 12, color: Colors.red),
+                      SizedBox(width: 6),
+                      Text(
+                        'جاري التسجيل',
+                        style: TextStyle(
+                          color: Colors.red,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (!ringing && !c.connecting && !c.audioStreaming) ...[
+                  const SizedBox(height: 6),
+                  const Text('الصوت على تليفون الخط'),
+                ],
+                const Spacer(),
+                if (!ringing)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 32),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 20,
+                      runSpacing: 16,
+                      children: [
+                        _CallToggle(
+                          icon: c.muted ? Icons.mic_off : Icons.mic,
+                          label: 'كتم',
+                          active: c.muted,
+                          onTap: () => c.setMute(!c.muted),
+                        ),
+                        _CallToggle(
+                          icon: speakerActive
+                              ? Icons.volume_up
+                              : Icons.volume_down,
+                          label: c.audioStreaming ? 'سبيكر' : 'سبيكر الخط',
+                          active: speakerActive,
+                          onTap: c.audioStreaming
+                              ? c.toggleLocalSpeaker
+                              : c.toggleSpeaker,
+                        ),
+                        if (c.controlsAvailable)
+                          _CallToggle(
+                            icon: Icons.dialpad,
+                            label: 'الأرقام',
+                            active: false,
+                            onTap: () => setState(() => _showKeypad = true),
+                          ),
+                        if (c.controlsAvailable && c.canHold)
+                          _CallToggle(
+                            icon: c.held ? Icons.play_arrow : Icons.pause,
+                            label: 'انتظار',
+                            active: c.held,
+                            onTap: () => c.setHold(!c.held),
+                          ),
+                        if (c.canRecordCall || c.recorder.recording)
+                          _CallToggle(
+                            icon: c.recorder.recording
+                                ? Icons.stop
+                                : Icons.fiber_manual_record,
+                            label: c.recorder.recording ? 'بيسجل' : 'تسجيل',
+                            active: c.recorder.recording,
+                            activeColor: Colors.red,
+                            onTap: c.toggleRecording,
+                          ),
+                      ],
+                    ),
+                  ),
+              ] else ...[
+                Text(
+                  _dtmfSent.isEmpty ? 'لوحة الأرقام' : _dtmfSent,
+                  textDirection: TextDirection.ltr,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 16),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Column(
+                    children: [
+                      for (var row = 0; row < 4; row++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              for (final digit
+                                  in _dtmfKeys.skip(row * 3).take(3))
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  child: SizedBox.square(
+                                    dimension: 68,
+                                    child: FilledButton.tonal(
+                                      style: FilledButton.styleFrom(
+                                        shape: const CircleBorder(),
+                                        padding: EdgeInsets.zero,
+                                      ),
+                                      onPressed: () {
+                                        c.sendDtmf(digit);
+                                        setState(() => _dtmfSent += digit);
+                                      },
+                                      child: Text(
+                                        digit,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.headlineSmall,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () => setState(() => _showKeypad = false),
+                  child: const Text('إخفاء الأرقام'),
+                ),
+                const Spacer(),
               ],
-            ),
-            const SizedBox(height: 48),
-          ],
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _RoundButton(
+                    tint: GlassTint.red,
+                    icon: Icons.call_end,
+                    symbol: 'phone.down.fill',
+                    label: ringing ? 'رفض' : 'قفل',
+                    onTap: c.hangUp,
+                  ),
+                  if (ringing)
+                    _RoundButton(
+                      tint: GlassTint.green,
+                      icon: Icons.call,
+                      symbol: 'phone.fill',
+                      label: 'رد',
+                      onTap: c.answer,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 40),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _CallToggle extends StatelessWidget {
+  const _CallToggle({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.activeColor,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final Color? activeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = active
+        ? (activeColor ?? scheme.onPrimaryContainer)
+        : scheme.surface.withValues(alpha: 0.7);
+    final fg = active
+        ? (activeColor != null ? Colors.white : scheme.primaryContainer)
+        : scheme.onSurface;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox.square(
+          dimension: 60,
+          child: FilledButton(
+            style: FilledButton.styleFrom(
+              shape: const CircleBorder(),
+              padding: EdgeInsets.zero,
+              backgroundColor: bg,
+              foregroundColor: fg,
+            ),
+            onPressed: onTap,
+            child: Icon(icon, size: 26),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(label),
+      ],
     );
   }
 }

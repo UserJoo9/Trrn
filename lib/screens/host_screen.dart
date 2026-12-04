@@ -126,7 +126,7 @@ class _HostScreenState extends State<HostScreen> with WidgetsBindingObserver {
                     ),
                   ),
                   icon: const Icon(Icons.memory_outlined),
-                  label: const Text('إعداد بوردة ESP32 (اختياري)'),
+                  label: const Text('إعداد بوردة ESP'),
                 ),
               ),
             ],
@@ -662,7 +662,6 @@ class _AudioMethodCard extends StatelessWidget {
                 final selected = host.audioMethod == choice.value;
                 final usable = AudioChoice.usable(
                   choice.value,
-                  host.shizukuState,
                   host.rootAvailable,
                   host.boardState,
                 );
@@ -686,7 +685,6 @@ class _AudioMethodCard extends StatelessWidget {
                   subtitle: Text(
                     AudioChoice.status(
                       choice.value,
-                      host.shizukuState,
                       host.rootAvailable,
                       host.boardState,
                       host.rootGranted,
@@ -730,6 +728,23 @@ class _AudioMethodCard extends StatelessWidget {
                       : host.rootGranted
                       ? 'إعادة فحص الروت والصوت'
                       : 'تجهيز واختبار الروت',
+                ),
+              ),
+            ),
+          ],
+          if (host.audioMethod == 'board') ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: FilledButton.tonalIcon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BoardSetupScreen(host: host),
+                  ),
+                ),
+                icon: const Icon(Icons.memory_outlined),
+                label: Text(
+                  host.board.found ? 'إدارة وإعداد بوردة ESP' : 'إعداد بوردة ESP',
                 ),
               ),
             ),

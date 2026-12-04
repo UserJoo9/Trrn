@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 
 import 'audio_choice.dart';
+import 'call_recorder.dart';
 import 'callkit.dart';
 import 'contact_book.dart';
 import 'protocol.dart';
@@ -39,7 +40,18 @@ class ClientService extends ChangeNotifier {
   static final ClientService instance = ClientService();
 
   static const _ble = MethodChannel('trrn/ble');
+  static const _android = MethodChannel('trrn/client');
   bool _started = false;
+  bool appInForeground = true;
+  bool localSpeaker = false;
+  List<String> missingPermissions = [];
+  void Function(String address)? onOpenMessages;
+
+  static const _permissionLabels = {
+    'android.permission.RECORD_AUDIO': 'المايكروفون',
+    'android.permission.READ_CONTACTS': 'جهات الاتصال',
+    'android.permission.POST_NOTIFICATIONS': 'الإشعارات',
+  };
 
   /// Bluetooth LE wake channel (iPhone): keeps a link to the SIM phone that
   /// iOS maintains while Trrn is suspended, and wakes Trrn on calls and SMS.
@@ -90,8 +102,7 @@ class ClientService extends ChangeNotifier {
   int callSubId = -1;
 
   /// Call audio settings and state on the SIM phone (see HostService).
-  String audioMethod = 'none';
-  String audioShizuku = 'not_installed';
+  String audioMethod = 'root';
   bool audioRoot = false;
   bool audioRootGranted = false;
   bool audioRootTelephonyTx = false;
@@ -109,6 +120,27 @@ class ClientService extends ChangeNotifier {
   bool held = false;
   bool canHold = false;
 
+  final CallRecorder recorder = CallRecorder();
+  bool _callOutgoing = false;
+  bool _autoRecordedThisCall = false;
+
+  bool get canRecordCall =>
+      audioStreaming && call == CallState.active && !connecting;
+
+  Future<void> toggleRecording() async {
+    if (recorder.recording) {
+      await recorder.stop();
+      return;
+    }
+    if (!canRecordCall) return;
+    await recorder.start(
+      number: callNumber,
+      name: contacts.nameFor(callNumber),
+      outgoing: _callOutgoing,
+      sim: simBadge(callSubId),
+    );
+  }
+
   late final Voice _voice = Voice(
     onMic: (frame) {
       if (!audioStreaming ||
@@ -116,6 +148,9 @@ class ClientService extends ChangeNotifier {
           call != CallState.active ||
           connecting) {
         return;
+      }
+      if (recorder.recording && !muted) {
+        recorder.feedUplink(frame);
       }
       if (_voiceUdpUp) {
         _voiceSock!.send(
@@ -158,6 +193,21 @@ class ClientService extends ChangeNotifier {
     if (Platform.isIOS) {
       _ble.setMethodCallHandler((call) async => _onBle(call));
     }
+    if (Platform.isAndroid) {
+      _android.setMethodCallHandler((m) async {
+        switch (m.method) {
+          case 'answer':
+            answer();
+          case 'end':
+            if (call != CallState.idle) hangUp();
+          case 'openMessages':
+            onOpenMessages?.call('${m.arguments ?? ''}');
+        }
+      });
+      refreshPermissions();
+    }
+    recorder.addListener(notifyListeners);
+    recorder.load().then((_) => notifyListeners());
     contacts.load().then((_) => notifyListeners());
     recents.load().then((_) => notifyListeners());
     messages.load().then((_) => notifyListeners());
@@ -166,11 +216,82 @@ class ClientService extends ChangeNotifier {
     _pin = prefs.getString('client_pin');
     _syncBle();
     if (_address != null && _pin != null) {
+      if (Platform.isAndroid) _startAndroidService();
       _wantConnected = true;
       await _connect();
     } else {
       await discover();
     }
+  }
+
+  Future<void> requestPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _android.invokeMethod('requestPermissions');
+      await _android.invokeMethod('requestIgnoreBatteryOptimizations');
+    } on PlatformException {
+      // No activity attached right now.
+    }
+    await refreshPermissions();
+  }
+
+  Future<void> refreshPermissions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _android.invokeListMethod<String>('missingPermissions');
+      if (raw == null) return;
+      final hadMissingContacts = missingPermissions.contains('جهات الاتصال');
+      final next = [for (final p in raw) _permissionLabels[p] ?? p];
+      final nowHasContacts = !raw.contains('android.permission.READ_CONTACTS');
+      if (!listEquals(missingPermissions, next)) {
+        missingPermissions = next;
+        notifyListeners();
+      }
+      if (hadMissingContacts && nowHasContacts) {
+        contacts.load().then((_) => notifyListeners());
+      }
+    } on PlatformException {
+      // Ignore if called before native init.
+    }
+  }
+
+  Future<String?> consumeOpenAddress() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _android.invokeMethod<String>('consumeOpenAddress');
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  void _startAndroidService() {
+    if (!Platform.isAndroid) return;
+    _android.invokeMethod('startService').catchError((_) {});
+    _syncAndroidService();
+  }
+
+  void _syncAndroidService() {
+    if (!Platform.isAndroid || !paired) return;
+    _android.invokeMethod('updateService', {
+      'connected': state == LinkState.connected,
+      'host': hostName,
+      'inCall': call != CallState.idle,
+    }).catchError((_) {});
+  }
+
+  Future<void> stopBackground() async {
+    _wantConnected = false;
+    _retry?.cancel();
+    await _sub?.cancel();
+    await _channel?.sink.close();
+    _channel = null;
+    await _discovery?.stop();
+    _discovery = null;
+    state = LinkState.idle;
+    if (Platform.isAndroid) {
+      await _android.invokeMethod('stopService').catchError((_) {});
+    }
+    notifyListeners();
   }
 
   bool get paired => _address != null && _pin != null;
@@ -214,6 +335,7 @@ class ClientService extends ChangeNotifier {
     await prefs.setString('client_address', _address!);
     await prefs.setString('client_pin', _pin!);
     _syncBle();
+    if (Platform.isAndroid) _startAndroidService();
     _wantConnected = true;
     await _discovery?.stop();
     _discovery = null;
@@ -235,6 +357,9 @@ class ClientService extends ChangeNotifier {
     await prefs.remove('client_address');
     await prefs.remove('client_pin');
     _syncBle();
+    if (Platform.isAndroid) {
+      await _android.invokeMethod('stopService').catchError((_) {});
+    }
     state = LinkState.idle;
     notifyListeners();
     await discover();
@@ -277,6 +402,7 @@ class ClientService extends ChangeNotifier {
     _sub?.cancel();
     _channel = null;
     if (state != LinkState.wrongPin) state = LinkState.connecting;
+    _syncAndroidService();
     // Keep the call screen up: the call goes on on the SIM phone even if the
     // link drops, and the welcome message on reconnect says where it stands.
     notifyListeners();
@@ -289,7 +415,9 @@ class ClientService extends ChangeNotifier {
     if (frame is List<int>) {
       if (frame.isNotEmpty && frame[0] == TrrnProtocol.audioDownlink) {
         _wsDown++;
-        _voice.play(Uint8List.sublistView(Uint8List.fromList(frame), 1));
+        final pcm = Uint8List.sublistView(Uint8List.fromList(frame), 1);
+        _voice.play(pcm);
+        if (recorder.recording) recorder.feedDownlink(pcm);
       }
       return;
     }
@@ -301,6 +429,7 @@ class ClientService extends ChangeNotifier {
         hostName = '${msg['host'] ?? ''}';
         hostBattery = (msg['battery'] as num?)?.toInt() ?? -1;
         callSubId = (msg['subId'] as num?)?.toInt() ?? -1;
+        _syncAndroidService();
         _applyCall(msg['call'], '${msg['number'] ?? ''}');
       case TrrnProtocol.denied:
         state = LinkState.wrongPin;
@@ -313,9 +442,9 @@ class ClientService extends ChangeNotifier {
         held = msg['held'] == true;
         canHold = msg['canHold'] == true;
         _callKit.setMuted(muted);
+        _voice.setMuted(muted);
       case TrrnProtocol.audio:
-        audioMethod = '${msg['method'] ?? 'none'}';
-        audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
+        audioMethod = '${msg['method'] ?? 'root'}';
         audioRoot = msg['root'] == true;
         audioRootGranted = msg['rootGranted'] == true;
         audioRootTelephonyTx = msg['rootTelephonyTx'] == true;
@@ -341,6 +470,7 @@ class ClientService extends ChangeNotifier {
       case TrrnProtocol.recents:
         recents.set((msg['list'] as List?) ?? const []);
       case TrrnProtocol.sms:
+        _notifyAndroidSms('${msg['from'] ?? ''}', '${msg['body'] ?? ''}');
         // The conversation list follows from the SIM phone's SMS database.
         _send(TrrnProtocol.threadsGet);
       case TrrnProtocol.threads:
@@ -380,13 +510,41 @@ class ClientService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _notifyAndroidSms(String from, String body) {
+    if (!Platform.isAndroid) return;
+    final viewingThread =
+        appInForeground &&
+        openAddress.isNotEmpty &&
+        numberKey(openAddress) == numberKey(from);
+    if (viewingThread) return;
+    _android
+        .invokeMethod('smsNotify', {
+          'address': from,
+          'name': contacts.nameFor(from),
+          'body': body,
+        })
+        .catchError((_) {});
+  }
+
   void _applyCall(Object? s, String number, [String phase = '']) {
     final before = call;
     if (number.isNotEmpty) callNumber = number;
     if (s == 'ringing') {
       call = CallState.ringing;
       if (before != CallState.ringing) {
+        _callOutgoing = false;
         _callKit.incoming(callNumber, contacts.nameFor(callNumber));
+        if (!CallKit.enabled && Platform.isAndroid) {
+          _android
+              .invokeMethod('incomingCall', {
+                'number': callNumber,
+                'name': contacts.nameFor(callNumber),
+                'sim': simBadge(callSubId),
+              })
+              .catchError((_) {});
+          _android.invokeMethod('setCallWindowFlags', {'on': true}).catchError((_) {});
+          _android.invokeMethod('callNetLock', {'on': true}).catchError((_) {});
+        }
       }
     } else if (s == 'active') {
       // Off-hook on the SIM phone; the timer starts when the other side
@@ -398,13 +556,38 @@ class ClientService extends ChangeNotifier {
         callStarted = DateTime.now();
         _callKit.active();
       }
+      if (!CallKit.enabled && Platform.isAndroid && before != CallState.active) {
+        _android
+            .invokeMethod('activeCall', {
+              'number': callNumber,
+              'name': contacts.nameFor(callNumber),
+              'sim': simBadge(callSubId),
+            })
+            .catchError((_) {});
+        _android.invokeMethod('setCallWindowFlags', {'on': true}).catchError((_) {});
+        _android.invokeMethod('callNetLock', {'on': true}).catchError((_) {});
+      }
     } else {
       call = CallState.idle;
       connecting = false;
       callStarted = null;
       speakerOn = false;
-      if (before != CallState.idle) _callKit.ended();
+      localSpeaker = false;
+      muted = false;
+      held = false;
+      _callOutgoing = false;
+      _autoRecordedThisCall = false;
+      if (recorder.recording) recorder.stop();
+      if (before != CallState.idle) {
+        _callKit.ended();
+        if (!CallKit.enabled && Platform.isAndroid) {
+          _android.invokeMethod('endCall').catchError((_) {});
+          _android.invokeMethod('setCallWindowFlags', {'on': false}).catchError((_) {});
+          _android.invokeMethod('callNetLock', {'on': false}).catchError((_) {});
+        }
+      }
     }
+    _syncAndroidService();
     _syncVoice();
   }
 
@@ -448,14 +631,19 @@ class ClientService extends ChangeNotifier {
       debugPrint('[TrrnVoiceUdp] $e');
       return;
     }
-    var tick = 0;
-    _voiceHello = Timer.periodic(const Duration(seconds: 1), (_) {
-      // Hello keeps the SIM phone sending here (and Wi-Fi awake).
+    void sendHello() {
       _voiceSock?.send(
         _voiceCipher!.seal(3, _helloSeq++, Uint8List(0)),
         _voiceHost!,
         _voicePort,
       );
+    }
+
+    sendHello();
+    var tick = 0;
+    _voiceHello = Timer.periodic(const Duration(seconds: 1), (_) {
+      // Hello keeps the SIM phone sending here (and Wi-Fi awake).
+      sendHello();
       if (++tick % 5 == 0) {
         debugPrint(
           '[TrrnVoiceUdp] 5s: ${_udpDown.take()}; ${_udpUp.take()}; '
@@ -481,7 +669,10 @@ class ClientService extends ChangeNotifier {
     if (opened == null) return;
     final (direction, seq, payload) = opened;
     _voiceReply = DateTime.now();
-    if (direction == 1 && _udpDown.arrived(seq)) _voice.play(payload);
+    if (direction == 1 && _udpDown.arrived(seq)) {
+      _voice.play(payload);
+      if (recorder.recording) recorder.feedDownlink(payload);
+    }
   }
 
   /// Runs this phone's speaker and microphone while the SIM phone streams
@@ -493,7 +684,22 @@ class ClientService extends ChangeNotifier {
       _stopVoiceUdp();
     }
     if (audioStreaming && call == CallState.active) {
-      _voice.start(mic: audioUplink);
+      _voice.start(mic: audioUplink).then((_) {
+        _voice.setMuted(muted);
+        if (localSpeaker) _voice.setSpeaker(true);
+      });
+      if (canRecordCall &&
+          recorder.autoRecord &&
+          !recorder.recording &&
+          !_autoRecordedThisCall) {
+        _autoRecordedThisCall = true;
+        recorder.start(
+          number: callNumber,
+          name: contacts.nameFor(callNumber),
+          outgoing: _callOutgoing,
+          sim: simBadge(callSubId),
+        );
+      }
     } else {
       _voice.stop();
     }
@@ -507,6 +713,13 @@ class ClientService extends ChangeNotifier {
     muted = on;
     _send(TrrnProtocol.mute, {'on': on});
     _callKit.setMuted(on);
+    _voice.setMuted(on);
+    notifyListeners();
+  }
+
+  Future<void> toggleLocalSpeaker() async {
+    localSpeaker = !localSpeaker;
+    await _voice.setSpeaker(localSpeaker);
     notifyListeners();
   }
 
@@ -579,6 +792,7 @@ class ClientService extends ChangeNotifier {
 
   void dial(String number, {int? subId}) {
     if (number.trim().isEmpty) return;
+    _callOutgoing = true;
     callNumber = number.trim();
     callSubId = subId ?? -1;
     _send(TrrnProtocol.dial, {'number': callNumber, 'subId': ?subId});

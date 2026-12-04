@@ -154,10 +154,8 @@ firmware/
 
 | الطريقة | الدور | صوت المتصل (Downlink) | صوتك للمكالمة (Uplink) | التحكم في المكالمة | المتطلبات |
 | --- | --- | --- | --- | --- | --- |
-| **`root`** | **الأساسي** (افتراضي مع وجود `su`) | `AudioRecord` (`VOICE_DOWNLINK` مع بديل `VOICE_CALL`) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) موجّه إلى `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF، كتم، انتظار عبر `TrrnInCallService` | أندرويد عليه روت (`Magisk` / `KernelSU`) وHAL بيدعم `TYPE_TELEPHONY` |
-| **`shizuku`** | بدون روت (استماع فقط) | `VOICE_DOWNLINK` عبر Shizuku (`com.android.shell`) | يظل على مايك تليفون الخط | DTMF، كتم، انتظار عبر `TrrnInCallService` | تشغيل خدمة Shizuku على تليفون الخط |
-| **`board`** | **اختياري** (هاردوير خارجي) | ESP32 Bluetooth HFP (`SCO` ← USB OTG أو UDP) | ESP32 Bluetooth HFP (`USB OTG` أو `UDP` ← `SCO`) | عبر `TrrnInCallService` مع Shizuku/Root | بوردة ESP32 أصلية مربوطة بالبلوتوث + OTG أو واي فاي |
-| **`none`** | إشارات وتحكم فقط | يظل على تليفون الخط | يظل على تليفون الخط | رد وإنهاء فقط | لا يوجد |
+| **`root`** | **وضع Root** (افتراضي مع وجود `su`) | `AudioRecord` (`VOICE_DOWNLINK` مع بديل `VOICE_CALL`) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) موجّه إلى `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF، كتم، انتظار عبر `TrrnInCallService` | أندرويد عليه روت (`Magisk` / `KernelSU`) وHAL بيدعم `TYPE_TELEPHONY` |
+| **`board`** | **وضع ESP** (بوردة هاردوير) | ESP32 Bluetooth HFP (`SCO` ← USB OTG أو UDP) | ESP32 Bluetooth HFP (`USB OTG` أو `UDP` ← `SCO`) | عبر `TrrnInCallService` (بصلاحية Root أو Shizuku) | بوردة ESP32 أصلية مربوطة بالبلوتوث + OTG أو واي فاي |
 
 ### كيف يعمل صوت الروت في الاتجاهين (`CallAudioHelper.kt` و`CallAudioBridge.kt`)
 

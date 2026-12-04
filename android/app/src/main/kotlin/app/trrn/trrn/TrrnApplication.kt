@@ -13,8 +13,10 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -30,11 +32,13 @@ import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.SmsManager
 import android.telephony.TelephonyManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 /**
  * Host side (the phone that holds the SIM).
@@ -50,6 +54,22 @@ import io.flutter.plugin.common.MethodChannel
 class TrrnApplication : Application() {
     companion object {
         const val ENGINE_ID = "trrn"
+
+        @Suppress("DEPRECATION")
+        fun setCommunicationSpeaker(context: Context, on: Boolean): Boolean {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (!on) {
+                    audio.clearCommunicationDevice()
+                    return true
+                }
+                val speaker = audio.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return false
+                return audio.setCommunicationDevice(speaker)
+            }
+            audio.isSpeakerphoneOn = on
+            return true
+        }
     }
 
     private var events: EventChannel.EventSink? = null
@@ -234,7 +254,194 @@ class TrrnApplication : Application() {
                 result.error("failed", e.message, null)
             }
         }
+
+        MethodChannel(messenger, "trrn/contacts").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "list" -> {
+                    if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                        result.success(contacts())
+                    } else {
+                        result.success(emptyList<Map<String, Any>>())
+                    }
+                }
+                "hideKeyboard" -> result.success(null)
+                else -> result.notImplemented()
+            }
+        }
+
+        val clientChannel = MethodChannel(messenger, "trrn/client")
+        TrrnClientService.onCallAction = { action ->
+            mainHandler.post { clientChannel.invokeMethod(action, null) }
+        }
+        MainActivity.onOpenMessages = { address ->
+            mainHandler.post { clientChannel.invokeMethod("openMessages", address) }
+        }
+        clientChannel.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "requestPermissions" -> {
+                        activity?.requestPermissions(clientPermissions, 2)
+                        result.success(null)
+                    }
+                    "missingPermissions" -> result.success(missingClientPermissions())
+                    "requestIgnoreBatteryOptimizations" -> result.success(requestIgnoreBatteryOptimizations())
+                    "startService" -> result.success(TrrnClientService.start(this))
+                    "stopService" -> {
+                        TrrnClientService.stop(this)
+                        result.success(true)
+                    }
+                    "updateService" -> {
+                        TrrnClientService.updateStatus(
+                            this,
+                            call.argument<Boolean>("connected") ?: false,
+                            call.argument<String>("host") ?: "",
+                            call.argument<Boolean>("inCall") ?: false,
+                        )
+                        result.success(true)
+                    }
+                    "incomingCall" -> {
+                        TrrnClientService.showIncomingCall(
+                            this,
+                            call.argument<String>("number") ?: "",
+                            call.argument<String>("name") ?: "",
+                            call.argument<String>("sim") ?: "",
+                        )
+                        result.success(true)
+                    }
+                    "activeCall" -> {
+                        TrrnClientService.showActiveCall(
+                            this,
+                            call.argument<String>("number") ?: "",
+                            call.argument<String>("name") ?: "",
+                            call.argument<String>("sim") ?: "",
+                        )
+                        result.success(true)
+                    }
+                    "endCall" -> {
+                        TrrnClientService.endCall(this)
+                        result.success(true)
+                    }
+                    "smsNotify" -> {
+                        TrrnClientService.showSmsNotification(
+                            this,
+                            call.argument<String>("address") ?: "",
+                            call.argument<String>("name") ?: "",
+                            call.argument<String>("body") ?: "",
+                        )
+                        result.success(true)
+                    }
+                    "callNetLock" -> {
+                        callNetLock(call.argument<Boolean>("on") ?: false)
+                        result.success(null)
+                    }
+                    "setCallWindowFlags" -> {
+                        MainActivity.setCallWindowFlags(call.argument<Boolean>("on") ?: false)
+                        result.success(true)
+                    }
+                    "consumeOpenAddress" -> {
+                        val addr = MainActivity.pendingOpenAddress
+                        MainActivity.pendingOpenAddress = null
+                        result.success(addr)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("failed", e.message, null)
+            }
+        }
+
+        val recordingsChannel = MethodChannel(messenger, "trrn/recordings")
+        recordingsChannel.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "dir" -> {
+                        val dir = File(filesDir, "recordings").apply { mkdirs() }
+                        result.success(dir.absolutePath)
+                    }
+                    "play" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        stopRecordingPlayer()
+                        val player = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            setDataSource(path)
+                            prepare()
+                            setOnCompletionListener {
+                                stopRecordingPlayer()
+                                mainHandler.post { recordingsChannel.invokeMethod("playbackEnded", null) }
+                            }
+                            start()
+                        }
+                        recordingPlayer = player
+                        result.success(player.duration)
+                    }
+                    "pause" -> {
+                        recordingPlayer?.let { if (it.isPlaying) it.pause() }
+                        result.success(true)
+                    }
+                    "resume" -> {
+                        recordingPlayer?.let { if (!it.isPlaying) it.start() }
+                        result.success(true)
+                    }
+                    "stopPlay" -> {
+                        stopRecordingPlayer()
+                        result.success(true)
+                    }
+                    "seek" -> {
+                        val ms = call.argument<Int>("ms") ?: 0
+                        recordingPlayer?.seekTo(ms)
+                        result.success(true)
+                    }
+                    "position" -> result.success(recordingPlayer?.currentPosition ?: 0)
+                    "share" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val title = call.argument<String>("title") ?: "تسجيل مكالمة"
+                        val file = File(path)
+                        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+                        val intent = Intent(Intent.ACTION_SEND)
+                            .setType("audio/wav")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .putExtra(Intent.EXTRA_SUBJECT, title)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val chooser = Intent.createChooser(intent, title)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        (activity ?: this).startActivity(chooser)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("failed", e.message, null)
+            }
+        }
     }
+
+    private var recordingPlayer: MediaPlayer? = null
+
+    private fun stopRecordingPlayer() {
+        recordingPlayer?.let {
+            try { it.stop() } catch (_: Exception) {}
+            try { it.release() } catch (_: Exception) {}
+        }
+        recordingPlayer = null
+    }
+
+    private val clientPermissions: Array<String>
+        get() {
+            val list = mutableListOf(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.READ_CONTACTS,
+            )
+            if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
+            return list.toTypedArray()
+        }
+
+    private fun missingClientPermissions(): List<String> =
+        clientPermissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
 
     private fun missingPermissions(): List<String> =
         requiredPermissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -829,21 +1036,7 @@ class TrrnApplication : Application() {
         return true
     }
 
-    @Suppress("DEPRECATION")
-    private fun setSpeaker(on: Boolean): Boolean {
-        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (!on) {
-                audio.clearCommunicationDevice()
-                return true
-            }
-            val speaker = audio.availableCommunicationDevices
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return false
-            return audio.setCommunicationDevice(speaker)
-        }
-        audio.isSpeakerphoneOn = on
-        return true
-    }
+    private fun setSpeaker(on: Boolean): Boolean = setCommunicationSpeaker(this, on)
 
     /** Contacts that have at least one number, as [{name, numbers}]. */
     private fun contacts(): List<Map<String, Any>> {

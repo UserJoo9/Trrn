@@ -5,12 +5,11 @@ import '../audio_choice.dart';
 import '../client_service.dart';
 import 'glass.dart';
 
-/// Asks how call audio should travel; the choice is saved on the SIM phone.
-/// An iOS action sheet on the iPhone, a Material sheet on Android.
+/// Asks how call audio should travel (`root` or `board`); the choice is saved
+/// on the SIM phone.
 Future<String?> pickAudioMethod(BuildContext context, ClientService client) {
   String status(AudioChoice c) => AudioChoice.status(
     c.value,
-    client.audioShizuku,
     client.audioRoot,
     client.board,
     client.audioRootGranted,
@@ -18,7 +17,6 @@ Future<String?> pickAudioMethod(BuildContext context, ClientService client) {
   );
   bool usable(AudioChoice c) => AudioChoice.usable(
     c.value,
-    client.audioShizuku,
     client.audioRoot,
     client.board,
   );

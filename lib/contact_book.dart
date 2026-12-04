@@ -22,13 +22,13 @@ class ContactBook {
   final Map<String, String> _hostNames = {};
 
   /// Loads the cached lists, then refreshes this phone's contacts (iOS asks
-  /// for access the first time).
+  /// for access the first time; Android returns them once READ_CONTACTS is granted).
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     phone = _decode(prefs.getString(_phoneKey));
     host = _decode(prefs.getString(_hostKey));
     _index();
-    if (!Platform.isIOS) return;
+    if (!Platform.isIOS && !Platform.isAndroid) return;
     try {
       final list = await _channel.invokeListMethod<Object?>('list');
       if (list == null) return;

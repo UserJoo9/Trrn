@@ -46,7 +46,7 @@ class TrrnProtocol {
   // {threadId, address, before, list: [{id, threadId, address, body, ts, outgoing, status, subId}]}
   static const String thread = 'thread';
   static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
-  // {method: none|shizuku|root|board, shizuku, root, streaming, uplink}
+  // {method: root|board, root, streaming, uplink}
   static const String audio = 'audio';
   // {available, muted, held, canHold}: in-call controls on the SIM phone
   static const String controls = 'controls';

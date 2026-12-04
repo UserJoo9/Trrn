@@ -16,6 +16,8 @@ class NativeInCall {
           client.setHold(call.arguments == true);
         case 'dtmf':
           client.sendDtmf('${call.arguments}');
+        case 'record':
+          client.toggleRecording();
         case 'end':
           client.hangUp();
       }
@@ -44,6 +46,8 @@ class NativeInCall {
       'muted': client.muted,
       'held': client.held,
       'canHold': client.canHold,
+      'recording': client.recorder.recording,
+      'canRecord': client.canRecordCall || client.recorder.recording,
     };
   }
 

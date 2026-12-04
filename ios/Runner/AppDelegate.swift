@@ -40,6 +40,7 @@ import UserNotifications
       ChatController.shared.register(with: registrar.messenger())
       InCallController.shared.register(with: registrar.messenger())
       VoiceEngine.shared.register(with: registrar.messenger())
+      RecordingsBridge.shared.register(with: registrar.messenger())
     }
   }
 }
@@ -120,6 +121,8 @@ final class InCallModel: ObservableObject {
   @Published var muted = false
   @Published var held = false
   @Published var canHold = false
+  @Published var recording = false
+  @Published var canRecord = false
   @Published var speaker = false
   @Published var routes: [AudioRoute] = []
   @Published var routeSymbol = "iphone"
@@ -157,6 +160,8 @@ final class InCallModel: ObservableObject {
     if let v = p["muted"] as? Bool { muted = v }
     if let v = p["held"] as? Bool { held = v }
     if let v = p["canHold"] as? Bool { canHold = v }
+    if let v = p["recording"] as? Bool { recording = v }
+    if let v = p["canRecord"] as? Bool { canRecord = v }
     syncAudioRoute()
   }
 
@@ -308,6 +313,15 @@ struct InCallView: View {
       Text(model.sim.isEmpty ? "عن طريق Trrn" : "عن طريق Trrn · \(model.sim)")
         .font(.footnote)
         .foregroundStyle(.secondary)
+      if model.recording {
+        HStack(spacing: 6) {
+          Circle().fill(Color.red).frame(width: 8, height: 8)
+          Text("جاري التسجيل")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.red)
+        }
+        .padding(.top, 2)
+      }
     }
   }
 
@@ -364,8 +378,14 @@ struct InCallView: View {
           model.held.toggle()
           send("hold", model.held)
         }
-        // Keeps the grid balanced (the Phone app's sixth button is not available).
-        Color.clear.frame(width: 76, height: 76)
+        CallButton(
+          symbol: model.recording ? "record.circle.fill" : "record.circle",
+          label: model.recording ? "بيسجل" : "تسجيل",
+          on: model.recording,
+          enabled: model.canRecord
+        ) {
+          send("record", !model.recording)
+        }
       }
       if !model.controls {
         Text("الكتم ولوحة الأرقام محتاجين طريقة الصوت الأساسية أو الروت على تليفون الخط")
@@ -498,6 +518,87 @@ final class InCallController {
 
   func refreshRoute() {
     model?.syncAudioRoute()
+  }
+}
+
+// MARK: - Call recordings (dir, playback, share)
+
+final class RecordingsBridge: NSObject, AVAudioPlayerDelegate {
+  static let shared = RecordingsBridge()
+
+  private var channel: FlutterMethodChannel?
+  private var player: AVAudioPlayer?
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "trrn/recordings", binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "dir":
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let recDir = docs.appendingPathComponent("recordings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
+        result(recDir.path)
+      case "play":
+        let path = args["path"] as? String ?? ""
+        self.stopPlayer()
+        do {
+          let session = AVAudioSession.sharedInstance()
+          try? session.setCategory(.playback, mode: .default)
+          try? session.setActive(true)
+          let p = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
+          p.delegate = self
+          p.prepareToPlay()
+          p.play()
+          self.player = p
+          result(Int(p.duration * 1000))
+        } catch {
+          result(FlutterError(code: "play_failed", message: error.localizedDescription, details: nil))
+        }
+      case "pause":
+        self.player?.pause()
+        result(true)
+      case "resume":
+        self.player?.play()
+        result(true)
+      case "stopPlay":
+        self.stopPlayer()
+        result(true)
+      case "seek":
+        let ms = args["ms"] as? Int ?? 0
+        self.player?.currentTime = Double(ms) / 1000.0
+        result(true)
+      case "position":
+        result(Int((self.player?.currentTime ?? 0) * 1000))
+      case "share":
+        let path = args["path"] as? String ?? ""
+        let url = URL(fileURLWithPath: path)
+        guard let root = SimSettingsBridge.topController() else { return result(false) }
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {
+          pop.sourceView = root.view
+          pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
+        }
+        root.present(vc, animated: true)
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func stopPlayer() {
+    player?.stop()
+    player = nil
+  }
+
+  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    self.player = nil
+    DispatchQueue.main.async { [weak self] in
+      self?.channel?.invokeMethod("playbackEnded", arguments: nil)
+    }
   }
 }
 

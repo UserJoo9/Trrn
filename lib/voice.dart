@@ -54,4 +54,24 @@ class Voice {
   void play(Uint8List frame) {
     if (_running) _channel.invokeMethod('play', frame);
   }
+
+  Future<void> setSpeaker(bool on) async {
+    try {
+      await _channel.invokeMethod('setSpeaker', {'on': on});
+    } on MissingPluginException {
+      // Handled natively on iOS via CallKit audio route.
+    } on PlatformException {
+      // Device has no speaker communication route.
+    }
+  }
+
+  Future<void> setMuted(bool on) async {
+    try {
+      await _channel.invokeMethod('setMuted', {'on': on});
+    } on MissingPluginException {
+      // Handled natively on iOS via CallKit mute.
+    } on PlatformException {
+      // Ignore if not supported.
+    }
+  }
 }

@@ -62,6 +62,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     // Shizuku: runs the call-audio helper as the shell user, without root.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

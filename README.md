@@ -154,10 +154,8 @@ firmware/
 
 | Mode | Role | Downlink (Remote -> Client) | Uplink (Client -> Call) | In-Call Controls | Requirements |
 | --- | --- | --- | --- | --- | --- |
-| **`root`** | **Primary** (default when `su` exists) | `AudioRecord` (`VOICE_DOWNLINK` with `VOICE_CALL` fallback) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) routed to `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF, Mute, Hold via `TrrnInCallService` | Rooted Android (`Magisk` / `KernelSU`) + HAL exposing `TYPE_TELEPHONY` |
-| **`shizuku`** | No-root listen-only | `VOICE_DOWNLINK` via Shizuku (`com.android.shell`) | Stays on SIM phone mic | DTMF, Mute, Hold via `TrrnInCallService` | Shizuku running on SIM phone |
-| **`board`** | **Optional** external hardware | ESP32 Classic BT HFP (`SCO` -> USB OTG or UDP) | ESP32 Classic BT HFP (`USB OTG` or `UDP` -> `SCO`) | Via `TrrnInCallService` if Shizuku/Root enabled | Original ESP32 paired over BT + USB OTG (recommended) or Wi-Fi |
-| **`none`** | Signaling only | Stays on SIM phone | Stays on SIM phone | Answer / Hangup only | None |
+| **`root`** | **Root Mode** (default when `su` exists) | `AudioRecord` (`VOICE_DOWNLINK` with `VOICE_CALL` fallback) | `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) routed to `AudioDeviceInfo.TYPE_TELEPHONY` | DTMF, Mute, Hold via `TrrnInCallService` | Rooted Android (`Magisk` / `KernelSU`) + HAL exposing `TYPE_TELEPHONY` |
+| **`board`** | **ESP Mode** (hardware bridge) | ESP32 Classic BT HFP (`SCO` -> USB OTG or UDP) | ESP32 Classic BT HFP (`USB OTG` or `UDP` -> `SCO`) | Via `TrrnInCallService` (Root or Shizuku companion) | Original ESP32 paired over BT + USB OTG (recommended) or Wi-Fi |
 
 ### How Root Two-Way Audio Works (`CallAudioHelper.kt` & `CallAudioBridge.kt`)
 

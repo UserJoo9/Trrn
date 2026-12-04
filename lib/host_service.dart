@@ -95,7 +95,7 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  /// How call audio reaches the other phone: root, shizuku, board or none.
+  /// How call audio reaches the other phone: root or board (ESP32).
   String audioMethod = 'root';
 
   /// shizuku: ready, no_permission, not_running, not_installed or too_old.
@@ -176,7 +176,10 @@ class HostService extends ChangeNotifier {
         }
       });
       await refreshAudioStatus();
-      audioMethod = prefs.getString('audio_method') ?? (rootAvailable ? 'root' : 'shizuku');
+      final saved = prefs.getString('audio_method');
+      audioMethod = (saved == 'root' || saved == 'board')
+          ? saved!
+          : (rootAvailable ? 'root' : 'board');
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
       await _startBle();
       _wireBoard();
@@ -434,7 +437,8 @@ class HostService extends ChangeNotifier {
         await unpairAll();
         return;
       case TrrnProtocol.audioSettings:
-        await setAudioMethod('${msg['method'] ?? 'none'}');
+        final m = '${msg['method'] ?? ''}';
+        if (m == 'root' || m == 'board') await setAudioMethod(m);
         return;
       case TrrnProtocol.simSettings:
         await updateSimSettings(SimSettings.fromJson(msg['settings']));
@@ -457,7 +461,7 @@ class HostService extends ChangeNotifier {
       default:
         return;
     }
-    _log('أمر من الآيفون: $type');
+    _log('أمر من التليفون التاني: $type');
     try {
       final ok = await _methods.invokeMethod<bool>(method, args) ?? false;
       ws.add(TrrnProtocol.encode(TrrnProtocol.result, {'cmd': type, 'ok': ok}));
@@ -796,12 +800,11 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> setAudioMethod(String method) async {
+    if (method != 'root' && method != 'board') return;
     audioMethod = method;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('audio_method', method);
-    if (method == 'shizuku' && shizukuState == 'no_permission') {
-      await requestShizuku();
-    } else if (method == 'root' && rootAvailable && !rootGranted) {
+    if (method == 'root' && rootAvailable && !rootGranted) {
       await testRoot();
     }
     await _stopAudio();
@@ -811,22 +814,30 @@ class HostService extends ChangeNotifier {
 
   bool _companionAsked = false;
 
-  /// Registers Trrn as a call companion through Shizuku or root, once, so
-  /// the other phone gets keypad tones, mute and hold.
+  /// Registers Trrn as a call companion through root or Shizuku, once, so
+  /// the other phone gets keypad tones, mute, hold and BT routing.
   Future<void> _enableCompanion() async {
     if (_companionAsked) return;
-    if (audioMethod == 'board' && shizukuState == 'ready') {
-      // The board needs call control too (routing, keypad, mute).
-    } else if (audioMethod != 'shizuku' && audioMethod != 'root') {
+    final String companionMethod;
+    if (audioMethod == 'root') {
+      if (!rootAvailable) return;
+      companionMethod = 'root';
+    } else if (audioMethod == 'board') {
+      if (rootAvailable) {
+        companionMethod = 'root';
+      } else if (shizukuState == 'ready') {
+        companionMethod = 'shizuku';
+      } else {
+        return;
+      }
+    } else {
       return;
     }
-    if (audioMethod == 'root' && !rootAvailable) return;
-    if (audioMethod != 'root' && audioMethod != 'board' && shizukuState != 'ready') return;
     _companionAsked = true;
     try {
       final ok =
           await _audio.invokeMethod<bool>('enableCompanion', {
-            'method': audioMethod == 'board' ? 'shizuku' : audioMethod,
+            'method': companionMethod,
           }) ??
           false;
       _log(ok ? 'التحكم في المكالمة: جاهز' : 'التحكم في المكالمة: ما اشتغلش');
@@ -878,8 +889,7 @@ class HostService extends ChangeNotifier {
         _lastCall?['state'] == 'active' &&
         _relayed &&
         _clients.isNotEmpty &&
-        (audioMethod == 'shizuku' ||
-            audioMethod == 'root' ||
+        (audioMethod == 'root' ||
             (audioMethod == 'board' && board.callLinkRecent));
     if (want && !audioStreaming && audioMethod == 'board') {
       // The board carries the call both ways: send the call to it over
