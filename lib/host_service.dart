@@ -678,6 +678,18 @@ class HostService extends ChangeNotifier {
         if (_phase.isNotEmpty) break;
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
+      // _sendControls may have sent a newer phase (answered) while this
+      // waited: read it once more so a stale "dialing" is not sent after it.
+      try {
+        final c = await _methods.invokeMapMethod<String, Object?>(
+          'callControls',
+        );
+        final now = '${c?['phase'] ?? ''}';
+        if (now.isNotEmpty) _phase = now;
+      } on PlatformException {
+        // Keep what the loop found.
+      }
+      if (_lastCall?['state'] != 'active') return;
     } else {
       _phase = '';
     }

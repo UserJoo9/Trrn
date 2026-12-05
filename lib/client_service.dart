@@ -133,8 +133,10 @@ class ClientService extends ChangeNotifier {
   bool _callOutgoing = false;
   bool _autoRecordedThisCall = false;
 
-  bool get canRecordCall =>
-      audioStreaming && call == CallState.active && !connecting;
+  /// Recording needs only the call's audio on this phone. It does not wait
+  /// for the "answered" phase: that phase can arrive late or stale from the
+  /// SIM phone, which left the button greyed out for a whole call.
+  bool get canRecordCall => audioStreaming && call == CallState.active;
 
   Future<void> toggleRecording() async {
     if (recorder.recording) {
