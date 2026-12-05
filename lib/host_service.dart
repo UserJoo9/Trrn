@@ -109,6 +109,11 @@ class HostService extends ChangeNotifier {
   StreamSubscription<Object?>? _audioSub;
 
   String pin = '';
+
+  /// Stays the same for the life of this install, so a paired phone can find
+  /// this one again after its Wi-Fi address changes (new network, new lease).
+  String hostId = '';
+  Timer? _netTimer;
   String deviceName = 'Android';
   List<String> addresses = [];
   List<String> missingPermissions = [];
@@ -147,6 +152,8 @@ class HostService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       pin = prefs.getString('host_pin') ?? _newPin();
+      hostId = prefs.getString('host_id') ?? _newHostId();
+      await prefs.setString('host_id', hostId);
       pairedDevices = prefs.getStringList('paired_devices') ?? [];
       await prefs.setString('host_pin', pin);
       deviceName =
@@ -193,18 +200,15 @@ class HostService extends ChangeNotifier {
       _server!.listen(_onRequest);
       await _startVoiceUdp();
 
-      _broadcast = BonsoirBroadcast(
-        service: BonsoirService(
-          name: 'Trrn $deviceName',
-          type: TrrnProtocol.serviceType,
-          port: TrrnProtocol.port,
-          attributes: {'v': '${TrrnProtocol.version}'},
-        ),
-      );
-      await _broadcast!.initialize();
-      await _broadcast!.start();
+      await _announce();
 
       addresses = await _localAddresses();
+      // Wi-Fi changes (another network, a new address from the router): say
+      // so on the new network, and tell the iPhone over Bluetooth.
+      _netTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _checkNetwork(),
+      );
       _statusTimer = Timer.periodic(
         const Duration(minutes: 1),
         (_) => _sendStatus(),
@@ -221,6 +225,8 @@ class HostService extends ChangeNotifier {
 
   Future<void> stop() async {
     _statusTimer?.cancel();
+    _netTimer?.cancel();
+    _netTimer = null;
     await _nativeEvents?.cancel();
     _nativeEvents = null;
     for (final ws in _clients.toList()) {
@@ -314,6 +320,61 @@ class HostService extends ChangeNotifier {
     notifyListeners();
   }
 
+  String _newHostId() {
+    final r = Random.secure();
+    return [
+      for (var i = 0; i < 8; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+  }
+
+  /// Announces this phone on the local network (mDNS / Bonjour), with its
+  /// [hostId] so a paired phone recognises it on any network.
+  Future<void> _announce() async {
+    await _broadcast?.stop();
+    _broadcast = BonsoirBroadcast(
+      service: BonsoirService(
+        name: 'Trrn $deviceName',
+        type: TrrnProtocol.serviceType,
+        port: TrrnProtocol.port,
+        attributes: {'v': '${TrrnProtocol.version}', 'id': hostId},
+      ),
+    );
+    await _broadcast!.initialize();
+    await _broadcast!.start();
+  }
+
+  bool _checkingNetwork = false;
+
+  Future<void> _checkNetwork() async {
+    if (_checkingNetwork || !running) return;
+    _checkingNetwork = true;
+    try {
+      final now = await _localAddresses();
+      if (listEquals(now, addresses)) return;
+      final moved = now.firstOrNull != addresses.firstOrNull;
+      addresses = now;
+      notifyListeners();
+      // Only the Wi-Fi address (listed first) matters to the other phone.
+      if (!moved || now.isEmpty) return;
+      _log('الشبكة اتغيرت: ${now.first}');
+      try {
+        await _announce();
+      } catch (e) {
+        _log('إعلان على الشبكة: $e');
+      }
+      _bleAddress();
+    } finally {
+      _checkingNetwork = false;
+    }
+  }
+
+  /// Tells the iPhone over Bluetooth where this phone is on Wi-Fi now
+  /// (`4|<ip>`), for networks that hide phones from each other.
+  void _bleAddress() {
+    if (addresses.isEmpty) return;
+    _bleNotify('4|${addresses.first}');
+  }
+
   String _newPin() => (Random.secure().nextInt(900000) + 100000).toString();
 
   Future<void> _onRequest(HttpRequest request) async {
@@ -362,6 +423,7 @@ class HostService extends ChangeNotifier {
             ws.add(
               TrrnProtocol.encode(TrrnProtocol.welcome, {
                 'host': deviceName,
+                'id': hostId,
                 'battery': await _battery(),
                 'call': _localCall ? 'idle' : (_lastCall?['state'] ?? 'idle'),
                 'number': _lastCall?['number'] ?? '',
@@ -490,6 +552,7 @@ class HostService extends ChangeNotifier {
     }
     if (type == 'ble') {
       bleLinked = fields['linked'] == true;
+      if (bleLinked) _bleAddress();
       notifyListeners();
       return;
     }
@@ -1114,12 +1177,16 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  /// This phone's IPv4 addresses, Wi-Fi first (mobile data addresses are
+  /// no use to a phone on the same Wi-Fi).
   Future<List<String>> _localAddresses() async {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     );
+    bool wifi(NetworkInterface i) =>
+        i.name.startsWith('wlan') || i.name.startsWith('swlan');
     return [
-      for (final i in interfaces)
+      for (final i in [...interfaces.where(wifi), ...interfaces.where((i) => !wifi(i))])
         for (final a in i.addresses)
           if (!a.isLoopback) a.address,
     ];

@@ -68,6 +68,15 @@ class ClientService extends ChangeNotifier {
     // Woken by the SIM phone (or the Bluetooth link came back): get the Wi-Fi
     // link up now instead of waiting for the next retry.
     if (!_wantConnected || state == LinkState.connected) return;
+    // "4|<ip>": the SIM phone's Wi-Fi address now (it changed networks).
+    final text = call.method == 'event' ? '${call.arguments ?? ''}' : '';
+    if (text.startsWith('4|')) {
+      final ip = text.substring(2).trim();
+      if (InternetAddress.tryParse(ip) != null) {
+        _moveTo(ip, _savedPort);
+        return;
+      }
+    }
     _retry?.cancel();
     _connect();
   }
@@ -186,6 +195,18 @@ class ClientService extends ChangeNotifier {
   Timer? _retry;
   bool _wantConnected = false;
 
+  /// The paired SIM phone's lasting id and name (from its welcome). Its IP
+  /// address changes with the Wi-Fi network; these do not, so when the saved
+  /// address stops answering, [_seekHost] finds it again by id.
+  String? _hostId;
+  String? _hostLabel;
+  BonsoirDiscovery? _seek;
+  int _failures = 0;
+
+  /// Bumped by every [_connect], so a slow attempt to an old address that
+  /// finishes late does not replace a newer one.
+  int _attempt = 0;
+
   Future<void> init() async {
     if (_started) return;
     _started = true;
@@ -214,6 +235,8 @@ class ClientService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString('client_address');
     _pin = prefs.getString('client_pin');
+    _hostId = prefs.getString('client_host_id');
+    _hostLabel = prefs.getString('client_host_name');
     _syncBle();
     if (_address != null && _pin != null) {
       if (Platform.isAndroid) _startAndroidService();
@@ -287,6 +310,7 @@ class ClientService extends ChangeNotifier {
     _channel = null;
     await _discovery?.stop();
     _discovery = null;
+    await _stopSeek();
     state = LinkState.idle;
     if (Platform.isAndroid) {
       await _android.invokeMethod('stopService').catchError((_) {});
@@ -295,6 +319,18 @@ class ClientService extends ChangeNotifier {
   }
 
   bool get paired => _address != null && _pin != null;
+
+  Future<void> _rememberHost(String id, String name) async {
+    if (id.isEmpty && name.isEmpty) return;
+    if (id == (_hostId ?? '') && name == (_hostLabel ?? '')) return;
+    if (id.isNotEmpty) _hostId = id;
+    if (name.isNotEmpty) _hostLabel = name;
+    final prefs = await SharedPreferences.getInstance();
+    if (_hostId != null) await prefs.setString('client_host_id', _hostId!);
+    if (_hostLabel != null) {
+      await prefs.setString('client_host_name', _hostLabel!);
+    }
+  }
 
   Future<void> discover() async {
     await _discovery?.stop();
@@ -334,6 +370,12 @@ class ClientService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('client_address', _address!);
     await prefs.setString('client_pin', _pin!);
+    // A new pairing: learn the SIM phone's id from its welcome.
+    _hostId = null;
+    _hostLabel = null;
+    _failures = 0;
+    await prefs.remove('client_host_id');
+    await prefs.remove('client_host_name');
     _syncBle();
     if (Platform.isAndroid) _startAndroidService();
     _wantConnected = true;
@@ -353,9 +395,14 @@ class ClientService extends ChangeNotifier {
     _channel = null;
     _address = null;
     _pin = null;
+    _hostId = null;
+    _hostLabel = null;
+    await _stopSeek();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('client_address');
     await prefs.remove('client_pin');
+    await prefs.remove('client_host_id');
+    await prefs.remove('client_host_name');
     _syncBle();
     if (Platform.isAndroid) {
       await _android.invokeMethod('stopService').catchError((_) {});
@@ -368,6 +415,12 @@ class ClientService extends ChangeNotifier {
   Future<void> _connect() async {
     if (_address == null || _pin == null) return;
     _retry?.cancel();
+    final attempt = ++_attempt;
+    // A newer attempt replaces one still waiting on an old address.
+    await _sub?.cancel();
+    _sub = null;
+    await _channel?.sink.close();
+    _channel = null;
     state = LinkState.connecting;
     lastError = null;
     notifyListeners();
@@ -377,6 +430,10 @@ class ClientService extends ChangeNotifier {
     try {
       final socket = await WebSocket.connect('ws://$address')
           .timeout(const Duration(seconds: 6));
+      if (attempt != _attempt) {
+        socket.close();
+        return;
+      }
       socket.pingInterval = const Duration(seconds: 10);
       final channel = IOWebSocketChannel(socket);
       _channel = channel;
@@ -393,6 +450,7 @@ class ClientService extends ChangeNotifier {
         }),
       );
     } catch (e) {
+      if (attempt != _attempt) return;
       lastError = '$e';
       _onClosed();
     }
@@ -407,8 +465,78 @@ class ClientService extends ChangeNotifier {
     // link drops, and the welcome message on reconnect says where it stands.
     notifyListeners();
     if (_wantConnected && state != LinkState.wrongPin) {
+      _retry?.cancel();
       _retry = Timer(const Duration(seconds: 3), _connect);
+      // The saved address may belong to the old Wi-Fi network: look for the
+      // SIM phone where it is now.
+      if (++_failures >= 2) _seekHost();
     }
+  }
+
+  /// The port in the saved address, when it was typed in by hand.
+  int get _savedPort {
+    final parts = (_address ?? '').split(':');
+    return parts.length == 2
+        ? int.tryParse(parts[1]) ?? TrrnProtocol.port
+        : TrrnProtocol.port;
+  }
+
+  /// Looks on the current network for the paired SIM phone by its id (by its
+  /// name for a pairing made before ids). Runs until the link is back up.
+  Future<void> _seekHost() async {
+    if (_seek != null || !_wantConnected) return;
+    final discovery = BonsoirDiscovery(type: TrrnProtocol.serviceType);
+    _seek = discovery;
+    try {
+      await discovery.initialize();
+      discovery.eventStream!.listen((event) {
+        switch (event) {
+          case BonsoirDiscoveryServiceFoundEvent():
+            discovery.serviceResolver.resolveService(event.service);
+          case BonsoirDiscoveryServiceResolvedEvent():
+            final s = event.service;
+            if (!_isOurHost(s)) return;
+            final ip =
+                s.hostAddresses.where((a) => !a.contains(':')).firstOrNull ??
+                s.hostAddress;
+            if (ip != null) _moveTo(ip, s.port);
+          default:
+            break;
+        }
+      });
+      await discovery.start();
+    } catch (_) {
+      if (identical(_seek, discovery)) _seek = null;
+    }
+  }
+
+  bool _isOurHost(BonsoirService s) {
+    final id = s.attributes['id'];
+    if (_hostId != null) return id == _hostId;
+    // Paired before ids: match the name, or take the only Trrn phone around.
+    if (_hostLabel != null && _hostLabel!.isNotEmpty) {
+      return s.name == 'Trrn $_hostLabel';
+    }
+    return true;
+  }
+
+  Future<void> _stopSeek() async {
+    final seek = _seek;
+    _seek = null;
+    try {
+      await seek?.stop();
+    } catch (_) {}
+  }
+
+  /// The SIM phone is at a new address: save it and connect there now.
+  Future<void> _moveTo(String ip, int port) async {
+    if (!_wantConnected || state == LinkState.connected) return;
+    final next = port == TrrnProtocol.port ? ip : '$ip:$port';
+    if (next == _address) return;
+    _address = next;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('client_address', next);
+    _connect();
   }
 
   void _onFrame(Object? frame) {
@@ -427,6 +555,9 @@ class ClientService extends ChangeNotifier {
       case TrrnProtocol.welcome:
         state = LinkState.connected;
         hostName = '${msg['host'] ?? ''}';
+        _failures = 0;
+        _stopSeek();
+        _rememberHost('${msg['id'] ?? ''}', hostName);
         hostBattery = (msg['battery'] as num?)?.toInt() ?? -1;
         callSubId = (msg['subId'] as num?)?.toInt() ?? -1;
         _syncAndroidService();
