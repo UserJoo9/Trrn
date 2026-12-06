@@ -250,7 +250,23 @@ Install the same APK and choose **Carried phone**.
 
 ### Pre-built binaries
 
-Every push to `main` runs [`.github/workflows/build.yml`](.github/workflows/build.yml) and updates the rolling **`latest`** release with `trrn-android.apk`, `trrn-ios-unsigned.ipa` (or a signed `trrn-ios.ipa` if the `IOS_P12_BASE64`, `IOS_P12_PASSWORD`, `IOS_PROVISION_BASE64` and `IOS_TEAM_ID` secrets are set), `trrn-bridge.bin` and `trrn-bridge-merged.bin`.
+Download the latest version from the [Releases page](https://github.com/UserJoo9/Trrn/releases/latest). Each release has four files, named after its version tag (for example `v1.0.0`):
+
+| File | What it is |
+| --- | --- |
+| `trrn-android-vX.Y.Z.apk` | Android app (SIM phone and carried phone) |
+| `trrn-ios-unsigned-vX.Y.Z.ipa` | iOS app, unsigned: install with AltStore, SideStore or Sideloadly (a signed `trrn-ios-vX.Y.Z.ipa` is produced instead if the `IOS_P12_BASE64`, `IOS_P12_PASSWORD`, `IOS_PROVISION_BASE64` and `IOS_TEAM_ID` secrets are set) |
+| `trrn-bridge-merged-vX.Y.Z.bin` | ESP32 full flash image for a new board |
+| `trrn-bridge-vX.Y.Z.bin` | ESP32 app image for over-the-air updates |
+
+**Publishing a release (maintainers):** tag a commit on `main` and push the tag. [`.github/workflows/build.yml`](.github/workflows/build.yml) builds all three with that version and creates the release. A tag with a suffix (`v1.1.0-beta.1`) is published as a pre-release.
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The app's version name comes from the tag and its build number from the CI run. The ESP32 firmware keeps its own version (`TRRN_FW_VERSION`), because the app compares it with the board to decide when to offer an update. Pushes to `main` and pull requests are built and tested but not released.
 
 ---
 
@@ -265,11 +281,11 @@ Source: [`firmware/trrn-bridge/`](firmware/trrn-bridge) (ESP-IDF C project). Bun
 
 ### Flash it (first time)
 
-Download `trrn-bridge-merged.bin` from the [`latest` release](https://github.com/UserJoo9/Trrn/releases/tag/latest), then from any computer:
+Download `trrn-bridge-merged-vX.Y.Z.bin` from the [latest release](https://github.com/UserJoo9/Trrn/releases/latest), then from any computer:
 
 ```bash
 pip install esptool
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged-vX.Y.Z.bin
 # On some boards hold BOOT while the upload starts.
 ```
 
@@ -349,7 +365,7 @@ ios/Runner/AppDelegate.swift   CallKit, BLE link, VoiceEngine, SwiftUI in-call U
 firmware/trrn-bridge/     ESP32 firmware (ESP-IDF)
 firmware/tools/           bridge_test.py diagnostic tool
 assets/firmware/          firmware bundled into the app for updates
-.github/workflows/        CI: firmware, APK, IPA, rolling release
+.github/workflows/        CI: firmware, APK, IPA; release on version tags
 ```
 
 ---

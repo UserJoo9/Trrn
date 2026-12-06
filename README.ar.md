@@ -267,7 +267,27 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 
 ### نسخ جاهزة
 
-كل push على `main` بيشغّل [`.github/workflows/build.yml`](.github/workflows/build.yml) وبيحدّث Release اسمه **`latest`** فيه `trrn-android.apk` و`trrn-ios-unsigned.ipa` (أو `trrn-ios.ipa` موقّع لو الأسرار `IOS_P12_BASE64` و`IOS_P12_PASSWORD` و`IOS_PROVISION_BASE64` و`IOS_TEAM_ID` متظبطة) و`trrn-bridge.bin` و`trrn-bridge-merged.bin`.
+نزّل آخر إصدار من [صفحة الـReleases](https://github.com/UserJoo9/Trrn/releases/latest). كل إصدار فيه 4 ملفات، اسمها فيه رقم الإصدار (مثلًا `v1.0.0`):
+
+| الملف | ده إيه |
+| --- | --- |
+| `trrn-android-vX.Y.Z.apk` | تطبيق أندرويد (لتليفون الخط وللتليفون اللي معاك) |
+| `trrn-ios-unsigned-vX.Y.Z.ipa` | تطبيق الآيفون من غير توقيع، يتثبت بـAltStore أو SideStore أو Sideloadly (ولو الأسرار `IOS_P12_BASE64` و`IOS_P12_PASSWORD` و`IOS_PROVISION_BASE64` و`IOS_TEAM_ID` متظبطة بيطلع `trrn-ios-vX.Y.Z.ipa` موقّع بداله) |
+| `trrn-bridge-merged-vX.Y.Z.bin` | فيرموير ESP32 كامل لبوردة جديدة |
+| `trrn-bridge-vX.Y.Z.bin` | فيرموير ESP32 للتحديث من التطبيق |
+
+**نشر إصدار جديد (للمسؤولين عن الريبو):** اعمل tag على كومِت في `main` وارفعه. ملف [`.github/workflows/build.yml`](.github/workflows/build.yml) هيبني التلاتة برقم الإصدار ده ويعمل الـRelease. التاج اللي فيه لاحقة (زي `v1.1.0-beta.1`) بينزل كـpre-release.
+
+</div>
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+<div dir="rtl">
+
+رقم إصدار التطبيق بييجي من التاج، ورقم الـbuild من رقم تشغيل الـCI. فيرموير ESP32 بيفضل برقم إصداره الخاص (`TRRN_FW_VERSION`)، لأن التطبيق بيقارنه باللي على البوردة علشان يعرف إمتى يعرض تحديث. الـpush على `main` والـPRs بيتبنوا ويتختبروا بس من غير Release.
 
 ---
 
@@ -282,13 +302,13 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 
 ### التفليش أول مرة
 
-نزّل `trrn-bridge-merged.bin` من [Release اسمه latest](https://github.com/UserJoo9/Trrn/releases/tag/latest)، وبعدين من أي كمبيوتر:
+نزّل `trrn-bridge-merged-vX.Y.Z.bin` من [آخر Release](https://github.com/UserJoo9/Trrn/releases/latest)، وبعدين من أي كمبيوتر:
 
 </div>
 
 ```bash
 pip install esptool
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged-vX.Y.Z.bin
 # لو ما بدأش، اضغط زرار BOOT وهو بيوصل
 ```
 
