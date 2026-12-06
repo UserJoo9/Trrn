@@ -185,8 +185,8 @@ int net_stats_json(char *out, size_t size)
 }
 
 /* PS:NONE / PS:MIN / PS:MAX and COEX:BT / COEX:WIFI / COEX:BAL, to tune a
- * live call. Default Eco mode manages PS automatically (MAX_MODEM when idle,
- * NONE during calls). */
+ * live call. Power save is off by default (bridge_power.c): "PS:MIN" for a
+ * test only, not saved. */
 static esp_err_t set_ps(wifi_ps_type_t ps)
 {
     esp_err_t err = esp_wifi_set_ps(ps);
@@ -303,7 +303,7 @@ static void apply_wifi(const char *ssid, const char *pass)
     wifi_config_t wc = {0};
     strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
     strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
-    wc.sta.listen_interval = 3;
+    wc.sta.listen_interval = 1;
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     s_connecting_since = xTaskGetTickCount();

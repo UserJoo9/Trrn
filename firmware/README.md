@@ -4,7 +4,7 @@
 
 The bridge makes an **original ESP32** pair with the SIM phone as a **Bluetooth hands-free device (HFP)**, like a car kit. Android sends the call audio to it and takes its "microphone" as your voice. The board passes that audio to the Trrn app on the SIM phone over a **USB OTG cable**, and the app relays it to your carried phone.
 
-Current version: **1.9.4** (`main/bridge.h`, `TRRN_FW_VERSION`). Build system: **ESP-IDF v5.4.2**.
+Current version: **1.9.6** (`main/bridge.h`, `TRRN_FW_VERSION`). Build system: **ESP-IDF v5.4.2**.
 
 ## Hardware
 
@@ -98,7 +98,7 @@ python3 tools/bridge_test.py <board-ip>
 
 ## بالعربي
 
-البوردة دي **ESP32 أصلية** (WROOM-32 أو WROVER) بتتوصل بتليفون الخط كأنها سماعة عربية بلوتوث (HFP)، وبتنقل صوت المكالمة للتطبيق على تليفون الخط عن طريق **كابل OTG**. الإصدار الحالي **1.9.4**.
+البوردة دي **ESP32 أصلية** (WROOM-32 أو WROVER) بتتوصل بتليفون الخط كأنها سماعة عربية بلوتوث (HFP)، وبتنقل صوت المكالمة للتطبيق على تليفون الخط عن طريق **كابل OTG**. الإصدار الحالي **1.9.6**.
 
 **التفليش أول مرة:** نزّل `trrn-bridge-merged-vX.Y.Z.bin` من [آخر Release](https://github.com/UserJoo9/Trrn/releases/latest)، ووصّل البوردة بالكمبيوتر وشغّل:
 

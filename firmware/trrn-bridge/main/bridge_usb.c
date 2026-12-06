@@ -123,15 +123,10 @@ static void sync_wifi_state(void)
     if (want_off && !s_wifi_off) {
         s_wifi_off = esp_wifi_stop() == ESP_OK;
     } else if (!want_off && s_wifi_off) {
-        /* While on the cable, wait 15 s after call close before bringing Wi-Fi
-         * back so a brief SCO/HFP glitch does not cause a startup spike (unless
-         * Eco is off or scan/OTA specifically requested Wi-Fi). */
-        if (!s_active || !s_want_wifi_off || !power_eco() ||
-            xTaskGetTickCount() - s_audio_closed_at > pdMS_TO_TICKS(15000)) {
-            s_wifi_off = false;
-            esp_wifi_start();
-            power_sync();
-        }
+        /* Off the cable, or a scan or an update needs Wi-Fi. */
+        s_wifi_off = false;
+        esp_wifi_start();
+        power_sync();
     }
 }
 
