@@ -259,7 +259,7 @@ Download the latest version from the [Releases page](https://github.com/UserJoo9
 | `trrn-bridge-merged-vX.Y.Z.bin` | ESP32 full flash image for a new board |
 | `trrn-bridge-vX.Y.Z.bin` | ESP32 app image for over-the-air updates |
 
-**Publishing a release (maintainers):** tag a commit on `main` and push the tag. [`.github/workflows/build.yml`](.github/workflows/build.yml) builds all three with that version and creates the release. A tag with a suffix (`v1.1.0-beta.1`) is published as a pre-release.
+**Publishing a release (maintainers):** tag a commit on `main` and push the tag. [`.github/workflows/build.yml`](.github/workflows/build.yml) builds all three with that version and creates the release. A tag with a suffix (`v1.1.0-beta.1`) is published as a pre-release. You can also release without git: **Actions → Build & Release → Run workflow**, and enter the version (for example `v1.0.1`).
 
 ```bash
 git tag v1.0.0
