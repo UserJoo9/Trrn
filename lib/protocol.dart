@@ -19,6 +19,8 @@ class TrrnProtocol {
   static const String speaker = 'speaker'; // {on}
   static const String contactsGet = 'contacts_get';
   static const String recentsGet = 'recents_get';
+  // {ids}: delete these calls from the SIM phone's call log.
+  static const String recentsDelete = 'recents_delete';
   static const String simSettings = 'sim_settings'; // {settings}
   static const String threadsGet = 'threads_get';
   static const String audioSettings = 'audio_settings'; // {method}

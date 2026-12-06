@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../board_link.dart';
 import '../board_updater.dart';
 import '../host_service.dart';
 
@@ -20,9 +19,6 @@ class BoardSetupScreen extends StatefulWidget {
 
 class _BoardSetupScreenState extends State<BoardSetupScreen> {
   static const _methods = MethodChannel('trrn/telephony');
-  final _ssid = TextEditingController();
-  final _password = TextEditingController();
-  bool _hidePassword = true;
   String? _result;
 
   HostService get host => widget.host;
@@ -30,56 +26,14 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
   @override
   void initState() {
     super.initState();
-    _methods.invokeMethod<String>('wifiName').then((name) {
-      if (mounted && (name ?? '').isNotEmpty && _ssid.text.isEmpty) {
-        setState(() => _ssid.text = name!);
-      }
-    });
     host.board.refreshBluetooth().then((_) => host.board.command('STATUS'));
     BoardUpdater.instance.loadVersion();
-  }
-
-  @override
-  void dispose() {
-    _ssid.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  void _sendWifi() {
-    final ssid = _ssid.text.trim();
-    if (ssid.isEmpty) return;
-    host.board.lastReply = '';
-    host.board.command('WIFI:$ssid\t${_password.text}');
-    setState(() => _result = 'wifi');
-    // The board restarts and tries the network: ask how it went.
-    for (final s in const [15, 30, 50, 80]) {
-      Future<void>.delayed(Duration(seconds: s), () {
-        if (mounted) host.board.command('STATUS');
-      });
-    }
   }
 
   void _reboot() {
     host.board.lastReply = '';
     host.board.command('REBOOT');
     setState(() => _result = 'reboot');
-  }
-
-  /// Where the board's Wi-Fi stands, from its status.
-  static String _wifiState(BoardLink board) {
-    if (board.firmware.isEmpty) return '';
-    if (board.ip.isNotEmpty) {
-      return 'البوردة داخلة على «${board.wifi}» وعنوانها ${board.ip}';
-    }
-    final err = board.wifiErr;
-    final why = switch (err) {
-      0 => 'لسه بتحاول',
-      15 || 202 || 204 || 2 => 'الباسورد غلط',
-      201 => 'مش لاقية الشبكة دي (لازم تكون 2.4 جيجا وقريبة)',
-      _ => 'ما قدرتش تدخل (كود $err)',
-    };
-    return 'البوردة بتحاول تدخل على «${board.wifi}»: $why';
   }
 
   @override
@@ -170,120 +124,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              _Header('٢. الواي فاي بتاع البوردة'),
-              Card.outlined(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'الشبكة اللي البوردة تدخل عليها (واي فاي البيت مثلًا). '
-                        'لو ما قدرتش تدخل عليها خلال 30 ثانية بترجع لـ Trrn.',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'الأحسن تكون شبكة البيت نفسها اللي التليفونين عليها، مش الـhotspot. '
-                        'البوردة بتشوف شبكات 2.4 جيجا بس.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: TextButton.icon(
-                          onPressed: board.reachable && !board.scanning
-                              ? board.scan
-                              : null,
-                          icon: board.scanning
-                              ? const SizedBox.square(
-                                  dimension: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.wifi_find),
-                          label: const Text('الشبكات اللي البوردة شايفاها'),
-                        ),
-                      ),
-                      for (final n in board.networks)
-                        ListTile(
-                          dense: true,
-                          leading: Icon(
-                            n.rssi > -60
-                                ? Icons.network_wifi
-                                : n.rssi > -75
-                                ? Icons.network_wifi_2_bar
-                                : Icons.network_wifi_1_bar,
-                          ),
-                          title: Text(n.ssid),
-                          subtitle: Text('قناة ${n.channel} · ${n.rssi} dBm'),
-                          onTap: () => setState(() => _ssid.text = n.ssid),
-                        ),
-                      const SizedBox(height: 16),
-                      TextField(
-                        controller: _ssid,
-                        decoration: const InputDecoration(
-                          labelText: 'اسم الشبكة',
-                          prefixIcon: Icon(Icons.wifi),
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _password,
-                        obscureText: _hidePassword,
-                        decoration: InputDecoration(
-                          labelText: 'الباسورد',
-                          prefixIcon: const Icon(Icons.lock_outline),
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _hidePassword
-                                  ? Icons.visibility
-                                  : Icons.visibility_off,
-                            ),
-                            onPressed: () =>
-                                setState(() => _hidePassword = !_hidePassword),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _wifiState(board),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: board.ip.isNotEmpty
-                              ? scheme.primary
-                              : board.wifiErr != 0
-                              ? scheme.error
-                              : null,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: board.reachable ? _sendWifi : null,
-                        icon: const Icon(Icons.send),
-                        label: const Text('ابعتها للبوردة'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-              _Header('٣. توفير الطاقة'),
-              Card.outlined(
-                child: SwitchListTile(
-                  secondary: const Icon(Icons.bolt_outlined),
-                  title: const Text('وضع توفير الطاقة (Eco)'),
-                  subtitle: const Text(
-                    'يقلّل استهلاك البوردة في وضع الانتظار ويرجع لأعلى أداء قبل المكالمة تلقائياً بدون أي تأثير على الصوت',
-                  ),
-                  value: board.eco,
-                  onChanged: board.reachable ? board.setEco : null,
-                ),
-              ),
-              const SizedBox(height: 24),
-              _Header('٤. إعادة تشغيل'),
+              _Header('٢. إعادة تشغيل'),
               Card.outlined(
                 child: ListTile(
                   leading: const Icon(Icons.restart_alt),
@@ -295,7 +136,7 @@ class _BoardSetupScreenState extends State<BoardSetupScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              _Header('٥. تحديث البوردة'),
+              _Header('٣. تحديث البوردة'),
               _UpdateCard(host: host),
               if (_result != null) ...[
                 const SizedBox(height: 16),

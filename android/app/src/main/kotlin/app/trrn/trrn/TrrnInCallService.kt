@@ -24,13 +24,29 @@ class TrrnInCallService : InCallService() {
         var onStateChanged: ((Boolean, Boolean) -> Unit)? = null
 
         val bound: Boolean get() = instance != null
+
+        /**
+         * The ringing call's number, from Telecom. Android 12+ often sends the
+         * phone-state broadcast without the number, so this is the reliable
+         * source when Trrn is the call companion.
+         */
+        var onIncomingNumber: ((String) -> Unit)? = null
     }
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) = notifyState()
 
         // Capabilities such as hold usually arrive after the call connects.
-        override fun onDetailsChanged(call: Call, details: Call.Details) = notifyState()
+        override fun onDetailsChanged(call: Call, details: Call.Details) {
+            reportNumber(call)
+            notifyState()
+        }
+    }
+
+    private fun reportNumber(call: Call) {
+        if (call.details.state != Call.STATE_RINGING) return
+        val number = call.details.handle?.schemeSpecificPart ?: return
+        if (number.isNotEmpty()) onIncomingNumber?.invoke(number)
     }
 
     override fun onCreate() {
@@ -47,6 +63,7 @@ class TrrnInCallService : InCallService() {
     override fun onCallAdded(call: Call) {
         call.registerCallback(callback)
         Log.i(TAG, "call added, state=${call.details.state}")
+        reportNumber(call)
         notifyState()
     }
 

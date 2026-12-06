@@ -184,6 +184,9 @@ class HostService extends ChangeNotifier {
       });
       await refreshAudioStatus();
       final saved = prefs.getString('audio_method');
+      // 'shizuku' (the hidden UPLINKTEST long-press in host_screen) lasts
+      // until Trrn restarts, then it is back to the board: a test left on
+      // must not silence every call.
       audioMethod = (saved == 'root' || saved == 'board')
           ? saved!
           : (rootAvailable ? 'root' : 'board');
@@ -405,7 +408,8 @@ class HostService extends ChangeNotifier {
             final pcm = Uint8List.sublistView(Uint8List.fromList(frame), 1);
             if (audioMethod == 'board') {
               board.sendAudio(pcm);
-            } else if (audioMethod == 'root' && _audioUplinkReady) {
+            } else if ((audioMethod == 'root' || audioMethod == 'shizuku') &&
+                _audioUplinkReady) {
               _audio.invokeMethod('uplink', {'data': pcm});
             }
           }
@@ -514,6 +518,9 @@ class HostService extends ChangeNotifier {
       case TrrnProtocol.recentsGet:
         await _sendRecents(ws);
         return;
+      case TrrnProtocol.recentsDelete:
+        await _deleteRecents(msg['ids']);
+        return;
       case TrrnProtocol.threadsGet:
         await _sendThreads(ws);
         return;
@@ -548,6 +555,12 @@ class HostService extends ChangeNotifier {
       for (final ws in _clients.toList()) {
         _sendRecents(ws);
       }
+      return;
+    }
+    if (type == 'ble_command') {
+      // The iPhone answered over Bluetooth (it was asleep, so no Wi-Fi link
+      // yet): the call is the iPhone's, like an answer over Wi-Fi.
+      if (fields['command'] == 'A') _relayed = true;
       return;
     }
     if (type == 'ble') {
@@ -795,6 +808,22 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  /// Deletes calls from this phone's call log. The log observer then sends
+  /// the new log to every client, so the calls go from all of them.
+  Future<void> _deleteRecents(Object? ids) async {
+    final list = [
+      for (final id in (ids is List ? ids : const []))
+        if (id is num) id.toInt(),
+    ];
+    if (list.isEmpty) return;
+    try {
+      await _methods.invokeMethod('deleteRecents', {'ids': list});
+      _log('اتمسح ${list.length} من سجل المكالمات');
+    } on PlatformException catch (e) {
+      _log('مسح من سجل المكالمات: ${e.message}');
+    }
+  }
+
   /// Sends the call log to one client. Skipped quietly without permission.
   Future<void> _sendRecents(WebSocket ws) async {
     try {
@@ -875,10 +904,10 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> setAudioMethod(String method) async {
-    if (method != 'root' && method != 'board') return;
+    if (method != 'root' && method != 'board' && method != 'shizuku') return;
     audioMethod = method;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('audio_method', method);
+    if (method != 'shizuku') await prefs.setString('audio_method', method);
     if (method == 'root' && rootAvailable && !rootGranted) {
       await testRoot();
     }
@@ -897,6 +926,9 @@ class HostService extends ChangeNotifier {
     if (audioMethod == 'root') {
       if (!rootAvailable) return;
       companionMethod = 'root';
+    } else if (audioMethod == 'shizuku') {
+      if (shizukuState != 'ready') return;
+      companionMethod = 'shizuku';
     } else if (audioMethod == 'board') {
       if (rootAvailable) {
         companionMethod = 'root';
@@ -965,6 +997,7 @@ class HostService extends ChangeNotifier {
         _relayed &&
         _clients.isNotEmpty &&
         (audioMethod == 'root' ||
+            audioMethod == 'shizuku' ||
             (audioMethod == 'board' && board.callLinkRecent));
     if (want && !audioStreaming && audioMethod == 'board') {
       // The board carries the call both ways: send the call to it over
@@ -1105,7 +1138,8 @@ class HostService extends ChangeNotifier {
       if (audioStreaming && _udpUp.arrived(seq)) {
         if (audioMethod == 'board') {
           board.sendAudio(payload);
-        } else if (audioMethod == 'root' && _audioUplinkReady) {
+        } else if ((audioMethod == 'root' || audioMethod == 'shizuku') &&
+            _audioUplinkReady) {
           _audio.invokeMethod('uplink', {'data': payload});
         }
       }
@@ -1162,7 +1196,9 @@ class HostService extends ChangeNotifier {
         // Root (when Telephony TX opened) and the ESP32 board carry uplink into the call.
         'uplink':
             audioStreaming &&
-            (audioMethod == 'board' || (audioMethod == 'root' && _audioUplinkReady)),
+            (audioMethod == 'board' ||
+                ((audioMethod == 'root' || audioMethod == 'shizuku') &&
+                    _audioUplinkReady)),
         // Call audio can also go over UDP on this port (voice_udp.dart).
         'udp': TrrnProtocol.voicePort,
         'board': {

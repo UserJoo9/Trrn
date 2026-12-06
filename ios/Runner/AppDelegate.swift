@@ -1073,15 +1073,24 @@ final class BleLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     Data(SHA256.hash(data: Data(pin.utf8)).prefix(4))
   }
 
-  /// Connects to the known SIM phone, or scans for it the first time.
+  /// Connects to the known SIM phone and scans for it at the same time.
+  ///
+  /// Android advertises from a private address that changes every few
+  /// minutes and whenever Trrn restarts its Bluetooth side, and iOS cannot
+  /// tell that the new address is the same phone. A pending connect to the
+  /// saved identifier can then wait forever, so the scan (which iOS keeps
+  /// running in the background for a service UUID) finds the SIM phone at
+  /// its new address and [didDiscover] switches to it.
   private func begin() {
     guard let central, central.state == .poweredOn, tag != nil else { return }
-    if let peripheral, peripheral.state != .disconnected { return }
-    if let saved = UserDefaults.standard.string(forKey: peripheralKey),
+    if let peripheral, peripheral.state == .connected { return }
+    if peripheral == nil,
+       let saved = UserDefaults.standard.string(forKey: peripheralKey),
        let id = UUID(uuidString: saved),
        let known = central.retrievePeripherals(withIdentifiers: [id]).first {
       connect(known)
-    } else {
+    }
+    if !central.isScanning {
       print("[TrrnBle] scanning for the SIM phone")
       central.scanForPeripherals(withServices: [service], options: nil)
     }
@@ -1125,27 +1134,43 @@ final class BleLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
   func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
                       advertisementData: [String: Any], rssi: NSNumber) {
     let data = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[service]
-    guard let tag, data == tag else { return }
-    print("[TrrnBle] found the paired SIM phone")
-    central.stopScan()
-    UserDefaults.standard.set(p.identifier.uuidString, forKey: peripheralKey)
+    // The code's tag is in the scan response, which a background scan may
+    // not ask for: with no tag at all, the service UUID has to do.
+    guard let tag, data == nil || data == tag else { return }
+    if let peripheral, peripheral.identifier == p.identifier, peripheral.state != .disconnected { return }
+    print("[TrrnBle] found the paired SIM phone (tag \(data == nil ? "absent" : "ok"))")
+    if let old = peripheral, old.identifier != p.identifier {
+      // A pending connect to the old address would never finish.
+      central.cancelPeripheralConnection(old)
+    }
+    if data != nil { UserDefaults.standard.set(p.identifier.uuidString, forKey: peripheralKey) }
     connect(p)
   }
 
   func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
     print("[TrrnBle] connected")
+    central.stopScan()
+    if p.identifier != peripheral?.identifier { peripheral = p; p.delegate = self }
+    UserDefaults.standard.set(p.identifier.uuidString, forKey: peripheralKey)
     p.discoverServices([service])
     channel?.invokeMethod("linked", arguments: nil)
   }
 
   func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+    guard p.identifier == peripheral?.identifier, tag != nil else { return }
     connect(p)
+    begin()
   }
 
   func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+    // Our own cancel of a stale address: the new one is already connecting.
+    guard p.identifier == peripheral?.identifier else { return }
     print("[TrrnBle] disconnected, waiting to reconnect")
     command = nil
-    if tag != nil { connect(p) }
+    guard tag != nil else { return }
+    // The same address may come back, or the SIM phone may return at a new one.
+    connect(p)
+    begin()
   }
 
   // MARK: CBPeripheralDelegate
@@ -1270,7 +1295,15 @@ final class CallKitController: NSObject, CXProviderDelegate {
   func endedFromBle() { hostEnded() }
 
   private func reportIncoming(number: String, name: String, result: @escaping FlutterResult) {
-    if current != nil { return result(nil) }
+    if let uuid = current {
+      // Already ringing (often from the Bluetooth wake, which knows no name
+      // and may have come before the SIM phone knew the number): show the
+      // caller's number and name now.
+      if !outgoing, !number.isEmpty {
+        provider.reportCall(with: uuid, updated: update(number: number, name: name))
+      }
+      return result(nil)
+    }
     let uuid = UUID()
     current = uuid
     muted = false
@@ -1437,7 +1470,13 @@ final class GlassFactory: NSObject, FlutterPlatformViewFactory {
     let params = args as? [String: Any] ?? [:]
     let channel = FlutterMethodChannel(name: "trrn/glass_\(viewId)", binaryMessenger: messenger)
     switch kind {
-    case .tabBar: return GlassTabBarPlatformView(params: params, channel: channel)
+    case .tabBar:
+      // iOS 26: the system tab bar, whose selection lens is Apple's own Liquid
+      // Glass (swells under the finger, follows it, refracts the icons).
+      if #available(iOS 26.0, *) {
+        return SystemTabBarPlatformView(params: params, channel: channel)
+      }
+      return GlassTabBarPlatformView(params: params, channel: channel)
     case .button: return GlassButtonPlatformView(params: params, channel: channel)
     case .keypad: return KeypadPlatformView(params: params, channel: channel)
     case .contacts: return ContactsPlatformView(params: params, channel: channel)
@@ -1604,6 +1643,203 @@ final class GlassTabBarPlatformView: GlassHost<GlassTabBar> {
   }
 }
 
+/// The same regular Liquid Glass the system tab bar uses.
+struct TabBarGlass: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 26.0, *) {
+      content.glassEffect(.regular.interactive(), in: .circle)
+    } else {
+      content.background(.ultraThinMaterial, in: Circle())
+    }
+  }
+}
+
+/// The separated last tab (Messages): its own round glass button beside the
+/// tab bar, like the iOS 26 Search tab.
+final class SeparateTabModel: ObservableObject {
+  @Published var symbol = "circle"
+  @Published var label = ""
+  @Published var badge = 0
+  @Published var selected = false
+}
+
+struct SeparateTabButton: View {
+  @ObservedObject var model: SeparateTabModel
+  let onTap: () -> Void
+
+  var body: some View {
+    Button(action: onTap) {
+      Image(systemName: model.symbol)
+        .font(.system(size: 20, weight: .medium))
+        .foregroundStyle(model.selected ? Color.accentColor : Color.primary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Circle())
+        .overlay(alignment: .topTrailing) {
+          if model.badge > 0 {
+            Text("\(model.badge)")
+              .font(.caption2.bold())
+              .foregroundStyle(.white)
+              .padding(.horizontal, 5)
+              .background(Capsule().fill(.red))
+              .offset(x: -8, y: 8)
+          }
+        }
+    }
+    .buttonStyle(.plain)
+    .modifier(TabBarGlass())
+    .accessibilityLabel(model.label)
+  }
+}
+
+/// Lays out the system tab bar at its own height (stretching it squeezes the
+/// tabs against the platter's edges) at the bottom, and the separate round
+/// tab beside it with the same height and centre line as the bar's glass.
+final class TabBarContainer: UIView {
+  weak var bar: UITabBar?
+  weak var separate: UIView?
+  let gap: CGFloat = 10
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let bar else { return }
+    let rtl = semanticContentAttribute == .forceRightToLeft
+    var barWidth = bounds.width
+    if separate != nil { barWidth -= gap + 1 } // refined below
+    // The bar's natural height for this width.
+    var barHeight = bar.sizeThatFits(CGSize(width: barWidth, height: .greatestFiniteMagnitude)).height
+    barHeight = min(max(barHeight, 44), bounds.height)
+    var circle: CGFloat = 0
+    if separate != nil {
+      circle = barHeight
+      barWidth = bounds.width - circle - gap
+    }
+    let barX = rtl ? bounds.width - barWidth : 0
+    bar.frame = CGRect(x: barX, y: bounds.height - barHeight, width: barWidth, height: barHeight)
+    bar.layoutIfNeeded()
+    guard let separate else { return }
+    // Match the glass platter the bar draws (it can be smaller than the bar).
+    let platter = Self.platterFrame(in: bar).map { bar.convert($0, to: self) } ?? bar.frame
+    let size = platter.height
+    let x = rtl ? bar.frame.minX - gap - size : bar.frame.maxX + gap
+    separate.frame = CGRect(x: x, y: platter.midY - size / 2, width: size, height: size)
+  }
+
+  /// The widest descendant of the bar shorter than the bar itself and at
+  /// least 70% of its width: the glass platter behind the tabs.
+  static func platterFrame(in bar: UITabBar) -> CGRect? {
+    var best: CGRect?
+    func walk(_ view: UIView) {
+      for sub in view.subviews where !sub.isHidden {
+        let f = sub.convert(sub.bounds, to: bar)
+        if f.width >= bar.bounds.width * 0.7, f.height >= 40, f.height < bar.bounds.height - 0.5 {
+          if best == nil || f.height > best!.height { best = f }
+        }
+        walk(sub)
+      }
+    }
+    walk(bar)
+    return best
+  }
+}
+
+/// The real UITabBar for iOS 26, so the drag lens is the system's Liquid
+/// Glass rather than a glass capsule drawn under the icons. With
+/// `separateLast`, the last tab is a round glass button of its own.
+@available(iOS 26.0, *)
+final class SystemTabBarPlatformView: NSObject, FlutterPlatformView, UITabBarDelegate {
+  private let container = TabBarContainer()
+  private let bar = UITabBar()
+  private let channel: FlutterMethodChannel
+  private let separate = SeparateTabModel()
+  private var separateHost: UIHostingController<SeparateTabButton>?
+  private var separateTag = -1
+  /// label|symbol of each item, to rebuild the items only when they change.
+  private var signature: [String] = []
+
+  init(params: [String: Any], channel: FlutterMethodChannel) {
+    self.channel = channel
+    super.init()
+    container.backgroundColor = .clear
+    container.semanticContentAttribute = .forceRightToLeft
+    bar.semanticContentAttribute = .forceRightToLeft
+    bar.delegate = self
+    container.addSubview(bar)
+    container.bar = bar
+
+    if params["separateLast"] as? Bool ?? false {
+      let host = UIHostingController(
+        rootView: SeparateTabButton(model: separate) { [weak self] in self?.selectSeparate() }
+      )
+      host.view.backgroundColor = .clear
+      container.addSubview(host.view)
+      container.separate = host.view
+      separateHost = host
+    }
+    apply(params)
+    channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "update", let params = call.arguments as? [String: Any] {
+        self?.apply(params)
+      }
+      result(nil)
+    }
+  }
+
+  func view() -> UIView { container }
+
+  private func apply(_ params: [String: Any]) {
+    let raw = params["items"] as? [[String: Any]] ?? []
+    // The last item goes to the separate button, the rest to the bar.
+    let barCount = separateHost != nil ? max(raw.count - 1, 0) : raw.count
+    let barItems = Array(raw.prefix(barCount))
+    let next = raw.map { "\($0["label"] as? String ?? "")|\($0["symbol"] as? String ?? "")" }
+    if next != signature {
+      signature = next
+      bar.setItems(
+        barItems.enumerated().map { index, item in
+          UITabBarItem(
+            title: item["label"] as? String ?? "",
+            image: UIImage(systemName: item["symbol"] as? String ?? "circle"),
+            tag: index
+          )
+        },
+        animated: false
+      )
+      if separateHost != nil, let last = raw.last {
+        separateTag = raw.count - 1
+        separate.symbol = last["symbol"] as? String ?? "circle"
+        separate.label = last["label"] as? String ?? ""
+      }
+    }
+    for (index, item) in (bar.items ?? []).enumerated() where index < barItems.count {
+      let badge = barItems[index]["badge"] as? Int ?? 0
+      item.badgeValue = badge > 0 ? "\(badge)" : nil
+    }
+    if separateHost != nil, let last = raw.last {
+      separate.badge = last["badge"] as? Int ?? 0
+    }
+    let selected = params["selected"] as? Int ?? 0
+    separate.selected = selected == separateTag
+    if separate.selected {
+      bar.selectedItem = nil
+    } else if let item = bar.items?.first(where: { $0.tag == selected }), bar.selectedItem !== item {
+      bar.selectedItem = item
+    }
+  }
+
+  private func selectSeparate() {
+    guard separateTag >= 0, !separate.selected else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    separate.selected = true
+    bar.selectedItem = nil
+    channel.invokeMethod("select", arguments: separateTag)
+  }
+
+  func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+    separate.selected = false
+    channel.invokeMethod("select", arguments: item.tag)
+  }
+}
+
 // MARK: Button
 
 final class ButtonModel: ObservableObject {
@@ -1679,10 +1915,16 @@ final class GlassButtonPlatformView: GlassHost<GlassButton> {
 final class KeypadModel: ObservableObject {
   @Published var number = ""
   @Published var enabled = true
+  /// The last number called: the call button fills it in when nothing is typed.
+  @Published var redial = ""
+  /// The name for `redial` (the number itself when no contact has it).
+  @Published var redialName = ""
   @Published var bottomInset: CGFloat = 0
 
   func update(_ params: [String: Any]) {
     enabled = params["enabled"] as? Bool ?? true
+    redial = params["redial"] as? String ?? ""
+    redialName = params["redialName"] as? String ?? ""
     bottomInset = CGFloat(params["bottomInset"] as? Double ?? 0)
   }
 }
@@ -1700,6 +1942,14 @@ struct KeypadView: View {
   ]
   private let size: CGFloat = 78
 
+  /// The name under the number: only while it is the redialed one and a
+  /// contact (or the call log) named it.
+  private var shownName: String {
+    guard !model.number.isEmpty, model.number == model.redial,
+          model.redialName != model.redial else { return "" }
+    return model.redialName
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       Spacer(minLength: 8)
@@ -1710,6 +1960,13 @@ struct KeypadView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
         .frame(height: 56)
+      // The redialed number's name, like the Phone app.
+      Text(shownName.isEmpty ? " " : shownName)
+        .font(.system(size: 17, weight: .medium))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 24)
+        .environment(\.layoutDirection, .rightToLeft)
       Spacer(minLength: 8)
       LazyVGrid(
         columns: Array(repeating: GridItem(.fixed(size), spacing: 24), count: 3),
@@ -1728,7 +1985,7 @@ struct KeypadView: View {
         }
         .buttonStyle(.plain)
         .modifier(GlassShape(round: true, tint: .green))
-        .disabled(!model.enabled || model.number.isEmpty)
+        .disabled(!model.enabled || (model.number.isEmpty && model.redial.isEmpty))
         .opacity(model.enabled ? 1 : 0.45)
         Button { delete() } label: {
           Image(systemName: "delete.left.fill")
@@ -1775,7 +2032,14 @@ struct KeypadView: View {
   }
 
   private func call() {
-    guard model.enabled, !model.number.isEmpty else { return }
+    guard model.enabled else { return }
+    if model.number.isEmpty {
+      // Like the iPhone: fill in the last number called; press again to call.
+      guard !model.redial.isEmpty else { return }
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      model.number = model.redial
+      return
+    }
     onDial(model.number)
   }
 }
@@ -1889,6 +2153,22 @@ struct ContactsListView: View {
                     .contentShape(Rectangle())
                 }
                 .listRowBackground(Color.clear)
+                // Attached to the row so the number picker opens from the
+                // tapped contact, not from the screen's top or bottom edge.
+                .confirmationDialog(
+                  entry.name,
+                  isPresented: Binding(
+                    get: { picked?.id == entry.id },
+                    set: { if !$0, picked?.id == entry.id { picked = nil } }
+                  ),
+                  titleVisibility: .visible
+                ) {
+                  ForEach(entry.numbers, id: \.self) { number in
+                    Button("اتصل بـ \(number)") { onDial(number) }
+                      .disabled(!model.enabled)
+                  }
+                  Button("إلغاء", role: .cancel) {}
+                }
               }
             }
           }
@@ -1900,17 +2180,6 @@ struct ContactsListView: View {
       }
     }
     .environment(\.layoutDirection, .rightToLeft)
-    .confirmationDialog(
-      picked?.name ?? "",
-      isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
-      titleVisibility: .visible
-    ) {
-      ForEach(picked?.numbers ?? [], id: \.self) { number in
-        Button("اتصل بـ \(number)") { onDial(number) }
-          .disabled(!model.enabled)
-      }
-      Button("إلغاء", role: .cancel) {}
-    }
   }
 }
 

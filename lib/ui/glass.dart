@@ -49,6 +49,8 @@ class _GlassTabBarState extends State<GlassTabBar> {
 
   Map<String, Object?> get _params => {
     'selected': widget.selected,
+    // iOS: the last tab is a round glass button of its own.
+    'separateLast': widget.items.length > 3,
     'items': [
       for (final i in widget.items)
         {'label': i.label, 'symbol': i.symbol, 'badge': i.badge},
@@ -80,11 +82,13 @@ class _GlassTabBarState extends State<GlassTabBar> {
         ],
       );
     }
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+    // Taller than the system's 62 pt so the icons have room, and lower than
+    // the safe area (about 22 pt from the bottom edge on a Face ID iPhone).
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 0, 16, bottom > 0 ? bottom - 12 : 8),
       child: SizedBox(
-        height: 66,
+        height: 72,
         child: UiKitView(
           viewType: 'trrn/glass-tabbar',
           // The selection bubble can be dragged across the tabs.

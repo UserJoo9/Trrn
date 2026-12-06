@@ -601,7 +601,9 @@ class ClientService extends ChangeNotifier {
       case TrrnProtocol.contacts:
         contacts.setHost((msg['list'] as List?) ?? const []);
       case TrrnProtocol.recents:
-        recents.set((msg['list'] as List?) ?? const []);
+        recents
+            .set((msg['list'] as List?) ?? const [])
+            .then((_) => _sendRecentDeletes());
       case TrrnProtocol.sms:
         _notifyAndroidSms('${msg['from'] ?? ''}', '${msg['body'] ?? ''}');
         // The conversation list follows from the SIM phone's SMS database.
@@ -661,9 +663,20 @@ class ClientService extends ChangeNotifier {
 
   void _applyCall(Object? s, String number, [String phase = '']) {
     final before = call;
-    if (number.isNotEmpty) callNumber = number;
+    final numberChanged = number.isNotEmpty && number != callNumber;
+    if (number.isNotEmpty) {
+      callNumber = number;
+    } else if (s == 'ringing' && before == CallState.idle) {
+      // A new call: not the last call's number.
+      callNumber = '';
+    }
     if (s == 'ringing') {
       call = CallState.ringing;
+      if (before == CallState.ringing && numberChanged) {
+        // Android often reports the ringing call first without its number:
+        // put the number and name on the call screen once they come.
+        _callKit.incoming(callNumber, contacts.nameFor(callNumber));
+      }
       if (before != CallState.ringing) {
         _callOutgoing = false;
         _callKit.incoming(callNumber, contacts.nameFor(callNumber));
@@ -883,9 +896,41 @@ class ClientService extends ChangeNotifier {
     return c.name;
   }
 
+  /// Calls swiped away whose undo is still on screen: hidden here, not yet
+  /// deleted on the SIM phone.
+  final Set<int> _deletePending = {};
+
+  /// Removes calls from Recents here at once. They are deleted from the SIM
+  /// phone's call log (and so from every paired phone) by
+  /// [confirmDeleteRecents], or come back with [undoDeleteRecents].
   Future<void> hideRecents(Iterable<int> ids) async {
-    await recents.hide(ids);
+    _deletePending.addAll(ids);
+    // The row goes in the next frame (a swiped Dismissible must leave the
+    // tree); saving can finish after.
+    final saving = recents.hide(ids);
     notifyListeners();
+    await saving;
+  }
+
+  Future<void> undoDeleteRecents(Iterable<int> ids) async {
+    _deletePending.removeAll(ids);
+    await recents.unhide(ids);
+    notifyListeners();
+  }
+
+  void confirmDeleteRecents(Iterable<int> ids) {
+    _deletePending.removeAll(ids);
+    _sendRecentDeletes();
+  }
+
+  /// Asks the SIM phone to delete the calls deleted here that its log still
+  /// has. Sent again with every call log it sends, so a delete made offline
+  /// lands on the next connection.
+  void _sendRecentDeletes() {
+    if (state != LinkState.connected) return;
+    final ids = recents.deleted.difference(_deletePending);
+    if (ids.isEmpty) return;
+    _send(TrrnProtocol.recentsDelete, {'ids': ids.toList()});
   }
 
   Future<void> markMissedSeen() async {
