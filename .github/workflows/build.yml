@@ -1,8 +1,12 @@
 name: Build & Release
 
+# Every push to main and every pull request is built and tested (artifacts only).
+# Pushing a version tag (v1.2.3) builds the same three outputs with the tag's
+# version and publishes them as a GitHub Release named after the tag.
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -14,8 +18,37 @@ permissions:
   contents: write
 
 jobs:
+  meta:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      suffix: ${{ steps.v.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1
+            fi
+            SUFFIX="-$GITHUB_REF_NAME"
+          else
+            VERSION="$(grep -m1 '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')"
+            VERSION="${VERSION:-0.0.0}"
+            SUFFIX=""
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION (build $GITHUB_RUN_NUMBER)"
+
   firmware:
     name: ESP32 Firmware
+    needs: meta
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,8 +61,8 @@ jobs:
       - name: Stage firmware binaries
         run: |
           mkdir -p dist
-          cp firmware/trrn-bridge/build/trrn-bridge.bin dist/trrn-bridge.bin
-          cp firmware/trrn-bridge/build/trrn-bridge-merged.bin dist/trrn-bridge-merged.bin
+          cp firmware/trrn-bridge/build/trrn-bridge.bin "dist/trrn-bridge${{ needs.meta.outputs.suffix }}.bin"
+          cp firmware/trrn-bridge/build/trrn-bridge-merged.bin "dist/trrn-bridge-merged${{ needs.meta.outputs.suffix }}.bin"
       - uses: actions/upload-artifact@v4
         with:
           name: trrn-firmware
@@ -37,6 +70,7 @@ jobs:
 
   android:
     name: Android APK
+    needs: meta
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,18 +86,19 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - run: flutter build apk --release
+      - run: flutter build apk --release --build-name=${{ needs.meta.outputs.version }} --build-number=${{ needs.meta.outputs.build }}
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/trrn-android.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/trrn-android${{ needs.meta.outputs.suffix }}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: trrn-android
-          path: dist/trrn-android.apk
+          path: dist/*.apk
 
   ios:
     name: iOS IPA
+    needs: meta
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,6 +117,9 @@ jobs:
           IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
           IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+          BUILD_NAME: ${{ needs.meta.outputs.version }}
+          BUILD_NUMBER: ${{ needs.meta.outputs.build }}
+          SUFFIX: ${{ needs.meta.outputs.suffix }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
@@ -137,7 +175,7 @@ jobs:
           </plist>
           PLIST
 
-            flutter build ios --release --no-codesign
+            flutter build ios --release --no-codesign --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
             xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
               -sdk iphoneos -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
               DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
@@ -150,13 +188,13 @@ jobs:
               -exportOptionsPlist "$EXPORT_PLIST" \
               -exportPath "$RUNNER_TEMP/ipa"
             IPA_FILE=$(find "$RUNNER_TEMP/ipa" -maxdepth 1 -name '*.ipa' | head -n 1)
-            cp "$IPA_FILE" "$GITHUB_WORKSPACE/dist/trrn-ios.ipa"
+            cp "$IPA_FILE" "$GITHUB_WORKSPACE/dist/trrn-ios${SUFFIX}.ipa"
           else
             echo "No Apple signing secrets configured — building unsigned sideloadable IPA"
-            flutter build ios --release --no-codesign
+            flutter build ios --release --no-codesign --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
             mkdir -p build/ios/ipa/Payload
             cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-            (cd build/ios/ipa && zip -qry "$GITHUB_WORKSPACE/dist/trrn-ios-unsigned.ipa" Payload)
+            (cd build/ios/ipa && zip -qry "$GITHUB_WORKSPACE/dist/trrn-ios-unsigned${SUFFIX}.ipa" Payload)
           fi
       - name: Cleanup signing temp files
         if: always()
@@ -167,43 +205,39 @@ jobs:
           path: dist/*.ipa
 
   release:
-    name: Publish Latest Release
-    needs: [firmware, android, ios]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Publish Release
+    needs: [meta, firmware, android, ios]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Update rolling latest release
+      - name: Create GitHub Release for the tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           ls -lh dist/
-          TAG="latest"
-          TITLE="Trrn Latest (${GITHUB_SHA::7})"
-          NOTES="Automatic build from \`main\` (\`${GITHUB_SHA}\`):
-          - \`trrn-android.apk\` — Android Host/Client APK
-          - \`trrn-ios-unsigned.ipa\` / \`trrn-ios.ipa\` — iOS IPA (install via AltStore/SideStore/Sideloadly when unsigned, or directly when Apple signing secrets are configured)
-          - \`trrn-bridge.bin\` — ESP32 app/OTA binary
-          - \`trrn-bridge-merged.bin\` — ESP32 full 4MB flash image"
+          NOTES="Trrn ${TAG}
 
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$TAG"
+          | File | What it is |
+          | --- | --- |
+          | \`trrn-android-${TAG}.apk\` | Android app (SIM phone and carried phone) |
+          | \`trrn-ios-unsigned-${TAG}.ipa\` / \`trrn-ios-${TAG}.ipa\` | iOS app. Unsigned: install with AltStore, SideStore or Sideloadly |
+          | \`trrn-bridge-merged-${TAG}.bin\` | ESP32 full flash image: \`esptool.py --chip esp32 write_flash 0x0 <file>\` |
+          | \`trrn-bridge-${TAG}.bin\` | ESP32 app image for over-the-air updates |
 
+          See the README for setup and current limitations."
+          PRERELEASE=""
+          if [[ "$TAG" == *-* ]]; then PRERELEASE="--prerelease"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            for asset in trrn-ios.ipa trrn-ios-unsigned.ipa; do
-              if [ ! -f "dist/$asset" ]; then
-                gh release delete-asset "$TAG" "$asset" --yes 2>/dev/null || true
-              fi
-            done
             gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
           else
-            gh release create "$TAG" dist/* --prerelease --title "$TITLE" --notes "$NOTES"
+            gh release create "$TAG" dist/* --title "Trrn $TAG" --notes "$NOTES" --generate-notes $PRERELEASE --verify-tag
           fi
+          # The old rolling "latest" build is replaced by tagged releases.
+          gh release delete latest --cleanup-tag --yes 2>/dev/null || true

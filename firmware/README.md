@@ -16,18 +16,18 @@ Current version: **1.9.4** (`main/bridge.h`, `TRRN_FW_VERSION`). Build system: *
 
 ## Flashing (first time)
 
-1. Download `trrn-bridge-merged.bin` (full 4 MB image) from the [`latest` release](https://github.com/UserJoo9/Trrn/releases/tag/latest) or from the CI artifacts.
+1. Download `trrn-bridge-merged-vX.Y.Z.bin` (full 4 MB image) from the [latest release](https://github.com/UserJoo9/Trrn/releases/latest) or from the CI artifacts.
 2. Connect the board to a computer by USB and run:
 
    ```bash
    pip install esptool
-   esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged.bin
+   esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged-vX.Y.Z.bin
    ```
 
    If the upload doesn't start, hold the **BOOT** button while it connects. On macOS the port is usually `/dev/cu.usbserial-*`, on Linux `/dev/ttyUSB0`, on Windows `COMx` (add `-p <port>` if auto-detection fails).
 3. After this, updates can be done from the Android app (**ESP board setup → update**) over the USB cable or Wi-Fi OTA. Updates are SHA-256 verified and roll back automatically if the new image doesn't boot. (USB updates from the app have failed midway in older versions; if one fails, re-flash from a computer.)
 
-`trrn-bridge.bin` (app only) is the OTA image; `trrn-bridge-merged.bin` contains the bootloader, partition table and app for a blank board.
+`trrn-bridge-vX.Y.Z.bin` (app only) is the OTA image; `trrn-bridge-merged-vX.Y.Z.bin` contains the bootloader, partition table and app for a blank board.
 
 ## Building
 
@@ -100,11 +100,11 @@ python3 tools/bridge_test.py <board-ip>
 
 البوردة دي **ESP32 أصلية** (WROOM-32 أو WROVER) بتتوصل بتليفون الخط كأنها سماعة عربية بلوتوث (HFP)، وبتنقل صوت المكالمة للتطبيق على تليفون الخط عن طريق **كابل OTG**. الإصدار الحالي **1.9.4**.
 
-**التفليش أول مرة:** نزّل `trrn-bridge-merged.bin` من [آخر Release](https://github.com/UserJoo9/Trrn/releases/tag/latest)، ووصّل البوردة بالكمبيوتر وشغّل:
+**التفليش أول مرة:** نزّل `trrn-bridge-merged-vX.Y.Z.bin` من [آخر Release](https://github.com/UserJoo9/Trrn/releases/latest)، ووصّل البوردة بالكمبيوتر وشغّل:
 
 ```bash
 pip install esptool
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 trrn-bridge-merged-vX.Y.Z.bin
 ```
 
 لو مابدأش، اضغط زرار **BOOT** وانت بتوصل. بعد كده التحديثات تقدر تعملها من التطبيق.
