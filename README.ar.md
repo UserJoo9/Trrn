@@ -276,7 +276,7 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 | `trrn-bridge-merged-vX.Y.Z.bin` | فيرموير ESP32 كامل لبوردة جديدة |
 | `trrn-bridge-vX.Y.Z.bin` | فيرموير ESP32 للتحديث من التطبيق |
 
-**نشر إصدار جديد (للمسؤولين عن الريبو):** اعمل tag على كومِت في `main` وارفعه. ملف [`.github/workflows/build.yml`](.github/workflows/build.yml) هيبني التلاتة برقم الإصدار ده ويعمل الـRelease. التاج اللي فيه لاحقة (زي `v1.1.0-beta.1`) بينزل كـpre-release.
+**نشر إصدار جديد (للمسؤولين عن الريبو):** اعمل tag على كومِت في `main` وارفعه. ملف [`.github/workflows/build.yml`](.github/workflows/build.yml) هيبني التلاتة برقم الإصدار ده ويعمل الـRelease. التاج اللي فيه لاحقة (زي `v1.1.0-beta.1`) بينزل كـpre-release. وتقدر تعمل إصدار من غير git: **Actions ← Build & Release ← Run workflow** واكتب رقم الإصدار (مثلًا `v1.0.1`).
 
 </div>
 
