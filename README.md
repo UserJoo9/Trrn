@@ -2,7 +2,7 @@
 
 <img src="assets/icon/icon-1024.png" width="104" height="104" alt="Trrn logo" />
 
-# Trrn (ترن)
+# Trrn (تررن)
 
 **Use the SIM in one phone from another phone.**
 A cheap Android phone holds the SIM and stays at home; Trrn relays its calls, SMS, contacts and call log to the phone you actually carry, over Wi-Fi.
@@ -23,28 +23,6 @@ A cheap Android phone holds the SIM and stays at home; Trrn relays its calls, SM
 > **Trrn is an experimental, unfinished project, published so others can continue it.**
 > Calls (ringing, answer, hang up, dial, caller ID), SMS, contacts, recents and per-SIM control work today without any extra hardware.
 > **Live two-way call *audio* is the unsolved part.** It works only with the optional ESP32 board on a USB cable; the root and no-root (Shizuku) methods are implemented or prototyped but have **not** been proven end to end on any phone we own. Read [Project status](#project-status) and [What we could not achieve](#what-we-could-not-achieve) before you build anything.
-
----
-
-## Table of contents
-
-- [Why Trrn exists](#why-trrn-exists)
-- [How it works](#how-it-works)
-- [Features](#features)
-- [Project status](#project-status)
-- [Call audio: the hard problem](#call-audio-the-hard-problem)
-- [Supported platforms and test devices](#supported-platforms-and-test-devices)
-- [Getting started](#getting-started)
-- [ESP32 bridge firmware](#esp32-bridge-firmware)
-- [Architecture and protocols](#architecture-and-protocols)
-- [Repository layout](#repository-layout)
-- [Known limitations and weaknesses](#known-limitations-and-weaknesses)
-- [Security model (read this)](#security-model-read-this)
-- [What we could not achieve](#what-we-could-not-achieve)
-- [Ideas we explored and dropped](#ideas-we-explored-and-dropped)
-- [Open problems: how you can get a better result](#open-problems-how-you-can-get-a-better-result)
-- [Contributing](#contributing)
-- [License and disclaimer](#license-and-disclaimer)
 
 ---
 
