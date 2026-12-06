@@ -1,0 +1,10 @@
+Trrn
+Copyright 2026 Youssef Alkhodary and Trrn contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components used by this project keep their own licenses, including:
+- Flutter and Dart packages listed in pubspec.yaml / pubspec.lock (see each package's license)
+- Shizuku API (dev.rikka.shizuku:api, :provider), MIT License, Copyright (c) RikkaW
+- usb-serial-for-android (com.github.mik3y), MIT License
+- ESP-IDF (Espressif Systems), Apache License 2.0, used to build firmware/trrn-bridge

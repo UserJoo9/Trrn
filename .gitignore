@@ -46,3 +46,18 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Secrets and signing material (never commit)
+key.properties
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+local.properties
+.env
+.env.*
+
+# ESP-IDF build output
+firmware/**/build/
+firmware/**/sdkconfig
+firmware/**/sdkconfig.old
