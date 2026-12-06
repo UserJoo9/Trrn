@@ -12,6 +12,7 @@ import '../ui/incall_ui.dart';
 import '../ui/messages_ui.dart';
 import '../ui/phone_views.dart';
 import '../ui/sim_ui.dart';
+import '../ui/toast.dart';
 import 'recordings_screen.dart';
 
 /// The screen on the phone the user carries.
@@ -28,8 +29,13 @@ class _ClientScreenState extends State<ClientScreen>
     with WidgetsBindingObserver {
   final _client = ClientService.instance;
   late final _inCall = NativeInCall(_client);
-  // Tabs in the Phone app's order: recents, contacts, keypad, then messages.
-  int _tab = 2;
+  // Tabs, first on the right: keypad (opens first), recents, contacts, then
+  // messages.
+  static const _keypadTab = 0;
+  static const _recentsTab = 1;
+  static const _contactsTab = 2;
+  static const _messagesTab = 3;
+  int _tab = _keypadTab;
 
   List<RecentRow> _recentRows = const [];
   Object? _rowsFrom;
@@ -69,6 +75,23 @@ class _ClientScreenState extends State<ClientScreen>
   Future<void> _pickAudioMethod() async {
     final picked = await pickAudioMethod(context, _client);
     if (picked != null) _client.setAudioMethod(picked);
+  }
+
+  /// Deletes swiped Recents rows, with a few seconds to undo before the SIM
+  /// phone's call log is changed.
+  Future<void> _deleteRecents(List<int> ids) async {
+    await _client.hideRecents(ids);
+    if (!mounted) return;
+    final undone = await showToast(
+      context,
+      ids.length > 1 ? 'اتمسحت ${ids.length} مكالمات' : 'اتمسحت المكالمة',
+      action: 'تراجع',
+    );
+    if (undone) {
+      await _client.undoDeleteRecents(ids);
+    } else {
+      _client.confirmDeleteRecents(ids);
+    }
   }
 
   /// Calls a number, asking which SIM first when the settings say so.
@@ -112,7 +135,7 @@ class _ClientScreenState extends State<ClientScreen>
 
   void _handleOpenMessages(String address) {
     if (!mounted) return;
-    setState(() => _tab = 3);
+    setState(() => _tab = _messagesTab);
     if (address.isNotEmpty) {
       final thread = _client.messages.threadFor(address);
       openChat(
@@ -150,7 +173,7 @@ class _ClientScreenState extends State<ClientScreen>
         final showCall = !CallKit.enabled && _client.call != CallState.idle;
         if (showCall) return _CallView(client: _client);
         // Calls missed while Recents is open count as seen.
-        if (_tab == 0 && _client.recents.unseenMissed > 0) {
+        if (_tab == _recentsTab && _client.recents.unseenMissed > 0) {
           WidgetsBinding.instance.addPostFrameCallback(
             (_) => _client.markMissedSeen(),
           );
@@ -221,17 +244,22 @@ class _ClientScreenState extends State<ClientScreen>
                 ),
               Expanded(
                 child: switch (_tab) {
-                  0 => RecentsList(
+                  _recentsTab => RecentsList(
                     rows: _rows,
                     enabled: _client.state == LinkState.connected,
                     onDial: _dial,
-                    onHide: _client.hideRecents,
+                    onHide: _deleteRecents,
                   ),
-                  2 => PhoneKeypad(
+                  _keypadTab => PhoneKeypad(
                     enabled: _client.state == LinkState.connected,
+                    redial: _client.recents.lastDialed,
+                    redialName: switch (_client.recents.lastDialedCall) {
+                      final c? => _client.nameForCall(c),
+                      null => '',
+                    },
                     onDial: _dial,
                   ),
-                  1 => ContactsList(
+                  _contactsTab => ContactsList(
                     contacts: _client.contacts.merged(),
                     enabled: _client.state == LinkState.connected,
                     onDial: _dial,
@@ -246,24 +274,24 @@ class _ClientScreenState extends State<ClientScreen>
             onSelected: (i) {
               hideNativeKeyboard();
               setState(() => _tab = i);
-              if (i == 0) _client.markMissedSeen();
+              if (i == _recentsTab) _client.markMissedSeen();
             },
             items: [
+              const GlassTabItem(
+                label: 'الأرقام',
+                symbol: 'circle.grid.3x3.fill',
+                icon: Icons.dialpad,
+              ),
               GlassTabItem(
                 label: 'المكالمات الأخيرة',
                 symbol: 'clock.fill',
                 icon: Icons.history,
-                badge: _tab == 0 ? 0 : _client.recents.unseenMissed,
+                badge: _tab == _recentsTab ? 0 : _client.recents.unseenMissed,
               ),
               const GlassTabItem(
                 label: 'جهات الاتصال',
                 symbol: 'person.crop.circle.fill',
                 icon: Icons.contacts_outlined,
-              ),
-              const GlassTabItem(
-                label: 'الأرقام',
-                symbol: 'circle.grid.3x3.fill',
-                icon: Icons.dialpad,
               ),
               GlassTabItem(
                 label: 'الرسايل',

@@ -7,7 +7,7 @@
 #define TRRN_TAG "trrn"
 
 /* Reported in status events, so the app can tell which firmware it talks to. */
-#define TRRN_FW_VERSION "1.9.4"
+#define TRRN_FW_VERSION "1.9.6"
 
 /* UDP port the bridge listens on. The app sends to it; the bridge replies
  * to whoever said hello last. */

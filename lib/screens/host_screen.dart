@@ -693,6 +693,18 @@ class _AudioMethodCard extends StatelessWidget {
                   onTap: usable
                       ? () => host.setAudioMethod(choice.value)
                       : null,
+                  // UPLINKTEST (hidden): long-press picks the Shizuku helper.
+                  onLongPress: () async {
+                    await host.setAudioMethod('shizuku');
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'UPLINKTEST: Shizuku (${host.shizukuState})',
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             ),

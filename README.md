@@ -14,7 +14,7 @@ A cheap Android phone holds the SIM and stays at home; Trrn relays its calls, SM
 ![Flutter](https://img.shields.io/badge/Flutter-Dart%203.14%2B-02569B?logo=flutter&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-9%2B%20(API%2028)-3DDC84?logo=android&logoColor=white)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-000000?logo=apple&logoColor=white)
-![ESP32](https://img.shields.io/badge/ESP32%20bridge-1.9.4-E7352C?logo=espressif&logoColor=white)
+![ESP32](https://img.shields.io/badge/ESP32%20bridge-1.9.6-E7352C?logo=espressif&logoColor=white)
 ![Status](https://img.shields.io/badge/status-experimental-orange)
 
 </div>
@@ -138,9 +138,9 @@ What we found:
 - **Weaknesses of the board method:**
   - It depends on a **cable** between the board and the SIM phone (mess, phone battery drain, OTG port wear).
   - The board has **restarted mid-call** at least once; weak OTG bus power (brown-out) is the main suspect. The app now survives a board restart (it keeps the call on the board for 20 s and follows the new packet counters), and the board logs its reset reason.
-  - **In-app firmware update over the USB cable** has failed midway in earlier versions. 1.9.4 hardened OTA; this has not been re-verified at length.
+  - **In-app firmware update over the USB cable** has failed midway in earlier versions. App 1.0.1 fixes a crash in the updater when the board is slow to acknowledge a chunk; flashing from a computer (below) always works.
   - Users must buy an ESP32 and **flash it themselves** (instructions below). Nothing is sold pre-flashed.
-  - Firmware 1.9.4 is the current stable version. A 1.9.3 rollback happened by mistake on 2026-12-04 and was reverted the same day; if you see both in history, 1.9.4 is the intended one.
+  - Firmware 1.9.6 is the current stable version. It has no power saving (the 1.9.4 Eco mode is gone) and keeps Wi-Fi off while on the USB cable: with Wi-Fi up on the cable (1.9.5), the SIM phone's codec negotiation at the start of a call timed out and the call fell back to the phone's own microphone.
 
 ### Method 2: root (implemented, unverified)
 
@@ -195,7 +195,7 @@ Devices the maintainers actually tested on:
 | Samsung Galaxy S21 Ultra SM-G998U (US, T-Mobile firmware, Android 15) | SIM phone | Calls, contacts, recents work. Audio only via ESP32. Shizuku uplink failed. Cannot be rooted. Outgoing SMS on an Egyptian (WE) SIM returned `resultCode=1`, probably because US firmware lacks IMS/VoWiFi config for that carrier. |
 | iPhone 17 Pro Max | Client | Works with the app open. |
 | Huawei Mate 10 Lite RNE-L21 (Android 8, Kirin 659) | SIM phone (Android 8 patch) | App launches; no `TELEPHONY_TX` path, so root would not help. Host features not fully tested. Huawei needs "Manage manually" app-launch settings. |
-| ESP32-WROOM-32 DevKit with CP2102 USB-serial | Audio board | Firmware 1.9.4, works over USB OTG. |
+| ESP32-WROOM-32 DevKit with CP2102 USB-serial | Audio board | Firmware 1.9.6, works over USB OTG. |
 
 **Recommendation for a SIM phone:** a non-US, non-carrier-locked Android 13+ phone, preferably a MediaTek or Pixel device (best chance for the Shizuku uplink), or an unlockable Xiaomi/Redmi if you want root. Buy from a seller with a return window and run the beep test first.
 
@@ -272,7 +272,7 @@ The app's version name comes from the tag and its build number from the CI run. 
 
 ## ESP32 bridge firmware
 
-Source: [`firmware/trrn-bridge/`](firmware/trrn-bridge) (ESP-IDF C project). Bundled binary for in-app updates: [`assets/firmware/trrn-bridge.bin`](assets/firmware) (version in `assets/firmware/version.txt`, currently **1.9.4**). Full guide: [`firmware/README.md`](firmware/README.md).
+Source: [`firmware/trrn-bridge/`](firmware/trrn-bridge) (ESP-IDF C project). Bundled binary for in-app updates: [`assets/firmware/trrn-bridge.bin`](assets/firmware) (version in `assets/firmware/version.txt`, currently **1.9.6**). Full guide: [`firmware/README.md`](firmware/README.md).
 
 ### Hardware
 

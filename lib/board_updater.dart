@@ -194,11 +194,17 @@ class BoardUpdater extends ChangeNotifier {
         StreamController<Map<String, Object?>>();
     board.onOta = (e) => events?.add(e);
     final queue = StreamIterator(events.stream);
+    // A wait that timed out leaves its moveNext pending: the next wait takes
+    // it over (a second moveNext would throw "Already waiting for next").
+    Future<bool>? pending;
     Future<Map<String, Object?>?> next([
       Duration wait = const Duration(seconds: 5),
     ]) async {
+      final move = pending ??= queue.moveNext();
       try {
-        return await queue.moveNext().timeout(wait) ? queue.current : null;
+        final ok = await move.timeout(wait);
+        pending = null;
+        return ok ? queue.current : null;
       } on TimeoutException {
         return null;
       }

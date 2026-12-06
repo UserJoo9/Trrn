@@ -20,12 +20,25 @@ Future<void> hideNativeKeyboard() async {
 
 /// The dial pad. On iOS it is the native SwiftUI keypad with Liquid Glass
 /// keys (KeypadView in ios/Runner/AppDelegate.swift); on Android a Material
-/// keypad.
+/// keypad. Like the iPhone, the call button with no number typed fills in
+/// [redial], the last number called, with its name ([redialName]) under it;
+/// a second press calls it.
 class PhoneKeypad extends StatefulWidget {
-  const PhoneKeypad({super.key, required this.enabled, required this.onDial});
+  const PhoneKeypad({
+    super.key,
+    required this.enabled,
+    required this.onDial,
+    this.redial = '',
+    this.redialName = '',
+  });
 
   final bool enabled;
   final ValueChanged<String> onDial;
+  final String redial;
+
+  /// The name for [redial] per the caller-name rule; the number itself when
+  /// no contact has it.
+  final String redialName;
 
   @override
   State<PhoneKeypad> createState() => _PhoneKeypadState();
@@ -38,6 +51,8 @@ class _PhoneKeypadState extends State<PhoneKeypad> {
 
   Map<String, Object?> get _params => {
     'enabled': widget.enabled,
+    'redial': widget.redial,
+    'redialName': widget.redialName,
     'bottomInset': _inset,
   };
 
@@ -51,7 +66,9 @@ class _PhoneKeypadState extends State<PhoneKeypad> {
   @override
   void didUpdateWidget(PhoneKeypad old) {
     super.didUpdateWidget(old);
-    if (old.enabled != widget.enabled) {
+    if (old.enabled != widget.enabled ||
+        old.redial != widget.redial ||
+        old.redialName != widget.redialName) {
       _channel?.invokeMethod('update', _params);
     }
   }
@@ -89,6 +106,15 @@ class _PhoneKeypadState extends State<PhoneKeypad> {
     ('#', ''),
   ];
 
+  /// The name to show under the number: only while it is the redialed one
+  /// and a contact (or the call log) named it.
+  String get _redialName =>
+      _number.isNotEmpty &&
+          _number == widget.redial &&
+          widget.redialName != widget.redial
+      ? widget.redialName
+      : '';
+
   Widget _materialKeypad(BuildContext context) {
     final text = Theme.of(context).textTheme;
     return Directionality(
@@ -103,6 +129,16 @@ class _PhoneKeypadState extends State<PhoneKeypad> {
                 _number.isEmpty ? ' ' : _number,
                 style: text.displaySmall,
               ),
+            ),
+          ),
+          // The redialed number's name, like the iPhone keypad.
+          SizedBox(
+            height: 24,
+            child: Text(
+              _redialName,
+              style: text.titleMedium,
+              textDirection: TextDirection.rtl,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           const Spacer(),
@@ -153,8 +189,12 @@ class _PhoneKeypadState extends State<PhoneKeypad> {
                     shape: const CircleBorder(),
                     backgroundColor: Colors.green,
                     foregroundColor: Colors.white,
-                    onPressed: widget.enabled && _number.isNotEmpty
+                    onPressed: !widget.enabled
+                        ? null
+                        : _number.isNotEmpty
                         ? () => widget.onDial(_number)
+                        : widget.redial.isNotEmpty
+                        ? () => setState(() => _number = widget.redial)
                         : null,
                     child: const Icon(Icons.call, size: 32),
                   ),
@@ -307,10 +347,12 @@ class _ContactsListState extends State<ContactsList> {
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
                           ),
-                        ListTile(
-                          leading: CircleAvatar(child: Text(letter)),
-                          title: Text(c.name),
-                          onTap: () => _pick(context, c),
+                        Builder(
+                          builder: (tile) => ListTile(
+                            leading: CircleAvatar(child: Text(letter)),
+                            title: Text(c.name),
+                            onTap: () => _pick(tile, c),
+                          ),
                         ),
                       ],
                     );
@@ -321,32 +363,41 @@ class _ContactsListState extends State<ContactsList> {
     );
   }
 
-  Future<void> _pick(BuildContext context, Contact c) async {
-    final number = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  c.name,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              for (final n in c.numbers)
-                ListTile(
-                  leading: const Icon(Icons.call),
-                  title: Text(n, textDirection: TextDirection.ltr),
-                  enabled: widget.enabled,
-                  onTap: () => Navigator.pop(context, n),
-                ),
-            ],
+  /// Offers the contact's numbers in a menu opened from the tapped row
+  /// ([tile] is its context): below it, or above it near the bottom.
+  Future<void> _pick(BuildContext tile, Contact c) async {
+    final row = tile.findRenderObject()! as RenderBox;
+    final overlay =
+        Overlay.of(tile).context.findRenderObject()! as RenderBox;
+    final rect = Rect.fromPoints(
+      row.localToGlobal(Offset.zero, ancestor: overlay),
+      row.localToGlobal(row.size.bottomRight(Offset.zero), ancestor: overlay),
+    );
+    final number = await showMenu<String>(
+      context: tile,
+      position: RelativeRect.fromRect(rect, Offset.zero & overlay.size),
+      items: [
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Text(
+            c.name,
+            textDirection: TextDirection.rtl,
+            style: Theme.of(tile).textTheme.titleMedium,
           ),
         ),
-      ),
+        for (final n in c.numbers)
+          PopupMenuItem<String>(
+            value: n,
+            enabled: widget.enabled,
+            child: Row(
+              children: [
+                const Icon(Icons.call, size: 20),
+                const SizedBox(width: 12),
+                Text(n, textDirection: TextDirection.ltr),
+              ],
+            ),
+          ),
+      ],
     );
     if (number != null) widget.onDial(number);
   }

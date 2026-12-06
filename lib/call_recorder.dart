@@ -21,11 +21,16 @@ class CallRecording {
     required this.sizeBytes,
   });
 
-  factory CallRecording.fromJson(Object? raw) {
+  /// [dir] is where recordings live now: iOS moves the app's folder on
+  /// updates, so a saved absolute path is re-pointed at the same file name in
+  /// [dir].
+  factory CallRecording.fromJson(Object? raw, {String? dir}) {
     final m = raw is Map ? raw : const {};
+    final saved = '${m['path'] ?? ''}';
+    final file = saved.split('/').last;
     return CallRecording(
       id: '${m['id'] ?? ''}',
-      path: '${m['path'] ?? ''}',
+      path: dir != null && file.isNotEmpty ? '$dir/$file' : saved,
       number: '${m['number'] ?? ''}',
       name: '${m['name'] ?? ''}',
       started: DateTime.fromMillisecondsSinceEpoch(
@@ -121,7 +126,7 @@ class CallRecorder extends ChangeNotifier {
         if (raw is List) {
           final loaded = <CallRecording>[];
           for (final entry in raw) {
-            final rec = CallRecording.fromJson(entry);
+            final rec = CallRecording.fromJson(entry, dir: _dir);
             if (rec.id.isNotEmpty && await File(rec.path).exists()) {
               loaded.add(rec);
             }
@@ -250,6 +255,19 @@ class CallRecorder extends ChangeNotifier {
     _up.clear();
 
     CallRecording? saved;
+    try {
+      saved = await _finish(raf);
+    } finally {
+      startedAt = null;
+      _stopping = false;
+      notifyListeners();
+    }
+    return saved;
+  }
+
+  /// Writes the WAV header and adds the recording to the list.
+  Future<CallRecording?> _finish(RandomAccessFile? raf) async {
+    CallRecording? saved;
     if (raf != null) {
       final dataBytes = _writtenSamples * 2;
       await raf.setPosition(0);
@@ -279,9 +297,6 @@ class CallRecorder extends ChangeNotifier {
       }
     }
 
-    startedAt = null;
-    _stopping = false;
-    notifyListeners();
     return saved;
   }
 

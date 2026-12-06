@@ -83,6 +83,7 @@ class TrrnApplication : Application() {
             val list = mutableListOf(
                 Manifest.permission.READ_PHONE_STATE,
                 Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.WRITE_CALL_LOG,
                 Manifest.permission.READ_CONTACTS,
                 Manifest.permission.CALL_PHONE,
                 Manifest.permission.RECEIVE_SMS,
@@ -114,6 +115,10 @@ class TrrnApplication : Application() {
             this,
             onCommand = { command ->
                 mainHandler.post {
+                    // Dart first: a call answered from the iPhone is relayed
+                    // (audio through the board), not one taken on this phone.
+                    // Events reach Dart in order, so this lands before off-hook.
+                    events?.success(mapOf("t" to "ble_command", "command" to command))
                     when (command) {
                         "A" -> TrrnInCallService.instance?.answer() ?: answer()
                         "E" -> TrrnInCallService.instance?.end() ?: hangUp()
@@ -136,6 +141,17 @@ class TrrnApplication : Application() {
                     result.success(null)
                 }
                 else -> result.notImplemented()
+            }
+        }
+        TrrnInCallService.onIncomingNumber = { number ->
+            if (number != lastNumber || System.currentTimeMillis() - lastNumberAt > 5000) {
+                lastNumber = number
+                lastNumberAt = System.currentTimeMillis()
+                val sub = pendingRingSub ?: ringWithoutNumberSub
+                if (sub != null) {
+                    pendingRingSub = null
+                    emitCall("ringing", sub, number)
+                }
             }
         }
         TrrnInCallService.onStateChanged = { muted, held ->
@@ -245,6 +261,9 @@ class TrrnApplication : Application() {
                     "battery" -> result.success(batteryLevel())
                     "contacts" -> result.success(contacts())
                     "recents" -> result.success(recents())
+                    "deleteRecents" -> result.success(
+                        deleteRecents(call.argument<List<Number>>("ids")?.map { it.toLong() } ?: emptyList())
+                    )
                     "deviceName" -> result.success("${Build.MANUFACTURER} ${Build.MODEL}")
                     else -> result.notImplemented()
                 }
@@ -484,6 +503,24 @@ class TrrnApplication : Application() {
         }
     }
 
+    /** Deletes calls from the system call log by id; returns how many went. */
+    private fun deleteRecents(ids: List<Long>): Int {
+        if (checkSelfPermission(Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("WRITE_CALL_LOG not granted")
+        }
+        var deleted = 0
+        // SQLite caps bound arguments, so delete in chunks.
+        for (chunk in ids.distinct().chunked(400)) {
+            val where = CallLog.Calls._ID + " IN (" + chunk.joinToString(",") { "?" } + ")"
+            deleted += contentResolver.delete(
+                CallLog.Calls.CONTENT_URI,
+                where,
+                chunk.map { it.toString() }.toTypedArray(),
+            )
+        }
+        return deleted
+    }
+
     /** The last 200 calls from the system call log, newest first. */
     private fun recents(): List<Map<String, Any>> {
         if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
@@ -625,7 +662,11 @@ class TrrnApplication : Application() {
     private var lastNumberAt = 0L
     private var pendingRingSub: Int? = null
 
+    /** The SIM of a ringing call already sent without its number, or null. */
+    private var ringWithoutNumberSub: Int? = null
+
     private fun emitCall(state: String, subId: Int, number: String) {
+        ringWithoutNumberSub = if (state == "ringing" && number.isEmpty()) subId else null
         events?.success(mapOf("t" to "call", "state" to state, "number" to number, "subId" to subId))
     }
 

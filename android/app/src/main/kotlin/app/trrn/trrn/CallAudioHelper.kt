@@ -99,6 +99,7 @@ object CallAudioCapture {
             MediaRecorder.AudioSource.VOICE_CALL,
         )
         var lastError: Exception? = null
+        if (redirectSet) extractionRecord(context)?.let { return it }
         for (source in sources) {
             try {
                 val builder = AudioRecord.Builder()
@@ -120,18 +121,180 @@ object CallAudioCapture {
                 Log.w(TAG, "downlink source=$source failed: $e")
             }
         }
+        if (!redirectSet && Process.myUid() == 2000) extractionRecord(context)?.let { return it }
         throw lastError ?: IllegalStateException("No call downlink audio source available")
     }
 
+    @Volatile private var redirectSet = false
+
+    /** An AudioManager bound to the shell-named context itself (hidden constructor), for setMode. */
+    private var shellAudio: AudioManager? = null
+    private fun makeShellAudio(context: Context): AudioManager? = try {
+        AudioManager::class.java.getConstructor(Context::class.java).newInstance(context)
+    } catch (e: Throwable) {
+        Log.w(TAG, "UPLINKTEST shell AudioManager failed: ${errText(e)}")
+        null
+    }
+    private var modeThread: Thread? = null
+
+    /** UPLINKTEST: AudioManager.getCallDownlinkExtractionAudioRecord (SDK 33+), by reflection. */
+    @SuppressLint("NewApi")
+    private fun extractionRecord(context: Context): AudioRecord? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        return try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val format = AudioFormat.Builder()
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build()
+            val m = AudioManager::class.java.getMethod("getCallDownlinkExtractionAudioRecord", AudioFormat::class.java)
+            val record = m.invoke(audio, format) as AudioRecord
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "UPLINKTEST downlink extraction record not initialized")
+                record.release()
+                return null
+            }
+            record.startRecording()
+            Log.i(TAG, "UPLINKTEST downlink source=extraction recordingState=${record.recordingState} mode=${audio.mode}")
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record else { record.release(); null }
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST downlink extraction failed: ${errText(e)}")
+            null
+        }
+    }
+
+    /** UPLINKTEST: switch to MODE_CALL_REDIRECT (5) and log anything "Redirect" in AudioManager. */
+    private fun enterCallRedirect(audio: AudioManager) {
+        if (Build.VERSION.SDK_INT < 33) return
+        try {
+            val names = (AudioManager::class.java.methods + AudioManager::class.java.declaredMethods)
+                .filter { it.name.contains("Redirect", true) || it.name.contains("CallRedirection", true) }
+                .map { "${it.name}(${it.parameterTypes.joinToString { t -> t.simpleName }})" }
+                .distinct()
+            Log.i(TAG, "UPLINKTEST redirect methods: $names")
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST method scan failed: ${errText(e)}")
+        }
+        val before = audio.mode
+        try {
+            audio.mode = 5 // AudioManager.MODE_CALL_REDIRECT
+            Thread.sleep(200)
+            redirectSet = audio.mode == 5
+            Log.i(TAG, "UPLINKTEST setMode(CALL_REDIRECT): before=$before after=${audio.mode} ok=$redirectSet")
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST setMode(CALL_REDIRECT) failed: ${errText(e)}")
+        }
+        if (!redirectSet && shellAudio != null && shellAudio !== audio) {
+            try {
+                shellAudio!!.mode = 5
+                Thread.sleep(200)
+                redirectSet = audio.mode == 5
+                Log.i(TAG, "UPLINKTEST setMode(CALL_REDIRECT) via shell AudioManager: after=${audio.mode} ok=$redirectSet")
+            } catch (e: Throwable) {
+                Log.w(TAG, "UPLINKTEST setMode via shell AudioManager failed: ${errText(e)}")
+            }
+        }
+        modeThread = Thread({
+            try {
+                while (running) {
+                    Thread.sleep(5000)
+                    Log.i(TAG, "UPLINKTEST mode check: mode=${audio.mode} micMuted=${audio.isMicrophoneMute}")
+                }
+            } catch (_: InterruptedException) {
+            }
+        }, "trrn-mode-check").apply { start() }
+    }
+
+    private fun leaveCallRedirect(context: Context) {
+        modeThread?.interrupt()
+        modeThread = null
+        if (!redirectSet) return
+        redirectSet = false
+        try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION")
+            val inCall = (context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager)
+                ?.callState == android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
+            if (audio.mode == 5) audio.mode = if (inCall) AudioManager.MODE_IN_CALL else AudioManager.MODE_NORMAL
+            Log.i(TAG, "UPLINKTEST mode restored: inCall=$inCall mode=${audio.mode}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST mode restore failed: ${errText(e)}")
+        }
+    }
+
+    private fun uplinkFormat(): AudioFormat = AudioFormat.Builder()
+        .setSampleRate(SAMPLE_RATE)
+        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+        .build()
+
+    private fun errText(e: Throwable): String {
+        val cause = if (e is java.lang.reflect.InvocationTargetException) e.targetException ?: e else e
+        return "${cause.javaClass.simpleName}: ${cause.message}"
+    }
+
+    /**
+     * UPLINKTEST (shell uid only): Android 13+ system API
+     * AudioManager.getCallUplinkInjectionAudioTrack, called by reflection.
+     */
+    @SuppressLint("NewApi")
+    private fun openInjectionUplink(audio: AudioManager): AudioTrack? {
+        if (Build.VERSION.SDK_INT < 33) {
+            Log.i(TAG, "UPLINKTEST injection: skipped, SDK_INT=${Build.VERSION.SDK_INT} < 33")
+            return null
+        }
+        try {
+            val m = AudioManager::class.java.getMethod("isPstnCallAudioInterceptable")
+            val ok = m.invoke(audio)
+            Log.i(TAG, "UPLINKTEST isPstnCallAudioInterceptable=$ok")
+            if (ok != true) return null
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST isPstnCallAudioInterceptable failed: ${errText(e)}")
+            return null
+        }
+        return try {
+            val m = AudioManager::class.java.getMethod("getCallUplinkInjectionAudioTrack", AudioFormat::class.java)
+            val track = m.invoke(audio, uplinkFormat()) as AudioTrack
+            Log.i(TAG, "UPLINKTEST injection track: state=${track.state} sampleRate=${track.sampleRate} buffer=${track.bufferSizeInFrames}")
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                track.release()
+                return null
+            }
+            track.play()
+            Log.i(TAG, "UPLINKTEST injection track playing: playState=${track.playState} routed=${track.routedDevice?.type}")
+            track
+        } catch (e: Throwable) {
+            Log.w(TAG, "UPLINKTEST getCallUplinkInjectionAudioTrack failed: ${errText(e)}")
+            null
+        }
+    }
+
     private fun openTelephonyUplink(context: Context): AudioTrack? {
-        if (Process.myUid() != 0) return null
+        val uid = Process.myUid()
+        if (uid != 0 && uid != 2000) return null
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        val shell = uid == 2000
+        if (shell) {
+            Log.i(TAG, "UPLINKTEST start: uid=$uid SDK_INT=${Build.VERSION.SDK_INT} audioMode=${audio.mode}")
+            shellAudio = makeShellAudio(context)
+            enterCallRedirect(audio)
+            openInjectionUplink(audio)?.let {
+                Log.i(TAG, "UPLINKTEST path=injection")
+                return it
+            }
+            Log.i(TAG, "UPLINKTEST trying TYPE_TELEPHONY route fallback")
+        }
         var telephonyOut: AudioDeviceInfo? = null
         for (attempt in 0 until 4) {
             telephonyOut = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
             if (telephonyOut != null) break
             if (attempt < 3) Thread.sleep(150)
+        }
+        if (shell) {
+            val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
+            Log.i(TAG, "UPLINKTEST outputs=$types hasTelephony(18)=${telephonyOut != null}")
         }
         if (telephonyOut == null) {
             val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
@@ -165,6 +328,7 @@ object CallAudioCapture {
             val preferredOk = track.setPreferredDevice(telephonyOut)
             track.play()
             Log.i(TAG, "uplink AudioTrack opened: preferredOk=$preferredOk routed=${track.routedDevice?.type}")
+            if (shell) Log.i(TAG, "UPLINKTEST route: preferredOk=$preferredOk routedDevice=${track.routedDevice?.type} -> ${if (preferredOk) "path=telephony_route" else "rejected"}")
             if (!preferredOk) {
                 track.stop()
                 track.release()
@@ -174,6 +338,7 @@ object CallAudioCapture {
             }
         } catch (e: Exception) {
             Log.w(TAG, "uplink AudioTrack failed: $e")
+            if (shell) Log.w(TAG, "UPLINKTEST route failed: ${errText(e)}")
             null
         }
     }
@@ -189,16 +354,54 @@ object CallAudioCapture {
             if (uplink != null) {
                 val track = uplink
                 uplinkThread = Thread({
+                    var written = 0L
+                    var errors = 0L
+                    var lastError = 0
+                    var lastLog = System.currentTimeMillis()
+                    var maxPeak = 0
+                    var silent = 0L
+                    var beeped = false
                     try {
                         while (running) {
                             val pcm = uplinkQueue.take()
-                            track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                            if (!beeped && Process.myUid() == 2000) {
+                                // UPLINKTEST: first iPhone frame = call active. Inject a
+                                // known pattern (3 x 0.5 s 1 kHz beeps) so the far end can
+                                // say whether the injected track reaches the network at all.
+                                beeped = true
+                                val tone = testBeeps()
+                                var off = 0
+                                var bad = 0
+                                while (off < tone.size && running) {
+                                    val n = track.write(tone, off, minOf(FRAME_BYTES, tone.size - off), AudioTrack.WRITE_BLOCKING)
+                                    if (n < 0) { bad++; break }
+                                    off += n
+                                }
+                                Log.i(TAG, "UPLINKTEST beeps injected: bytes=$off/${tone.size} errors=$bad micMuted=${(systemContext().getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMicrophoneMute}")
+                                uplinkQueue.clear()
+                                continue
+                            }
+                            val p = peak(pcm)
+                            if (p > maxPeak) maxPeak = p
+                            if (p < 50) silent++
+                            val n = track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                            if (n < 0) { errors++; lastError = n } else written++
+                            val now = System.currentTimeMillis()
+                            if (now - lastLog >= 5000) {
+                                lastLog = now
+                                Log.i(TAG, "UPLINKTEST writer: framesWritten=$written writeErrors=$errors lastError=$lastError playState=${track.playState} iphoneMaxPeak=$maxPeak silentFrames=$silent")
+                                maxPeak = 0
+                                silent = 0
+                            }
                         }
                     } catch (_: InterruptedException) {
                     } catch (e: Exception) {
                         Log.w(TAG, "uplink writer stopped: $e")
                     }
+                    Log.i(TAG, "UPLINKTEST writer end: framesWritten=$written writeErrors=$errors lastError=$lastError")
                 }, "trrn-call-uplink").apply { start() }
+            } else if (Process.myUid() == 2000) {
+                Log.i(TAG, "UPLINKTEST result: no uplink path (uplink=0)")
             }
 
             socket = Socket(InetAddress.getLoopbackAddress(), port)
@@ -230,6 +433,7 @@ object CallAudioCapture {
         } finally {
             running = false
             setQuiet(false)
+            try { leaveCallRedirect(PrivilegedContext(systemContext())) } catch (_: Throwable) {}
             uplinkThread?.interrupt()
             uplinkThread = null
             try { uplink?.stop() } catch (_: Exception) {}
@@ -238,6 +442,19 @@ object CallAudioCapture {
             record?.release()
             try { socket?.close() } catch (_: Exception) {}
         }
+    }
+
+    /** UPLINKTEST: 3 x (0.5 s 1 kHz tone + 0.5 s silence), 16 kHz mono PCM16. */
+    private fun testBeeps(): ByteArray {
+        val samples = SAMPLE_RATE * 3
+        val out = ByteArray(samples * 2)
+        for (i in 0 until samples) {
+            val inBeep = (i % SAMPLE_RATE) < SAMPLE_RATE / 2
+            val v = if (inBeep) (12000 * kotlin.math.sin(2 * Math.PI * 1000 * i / SAMPLE_RATE)).toInt() else 0
+            out[2 * i] = (v and 0xff).toByte()
+            out[2 * i + 1] = ((v shr 8) and 0xff).toByte()
+        }
+        return out
     }
 
     private fun peak(frame: ByteArray): Int {

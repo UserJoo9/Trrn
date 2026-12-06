@@ -29,11 +29,9 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 # More room for Bluetooth + Wi-Fi together.
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_FREERTOS_HZ=1000
-# Power management: dynamic CPU scaling (160 -> 40 MHz) & tickless idle when
-# no call is active; full performance & Wi-Fi active locks are acquired before
-# the first audio frame arrives so call audio quality is untouched.
-CONFIG_PM_ENABLE=y
-CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+# No power management: full CPU speed and no light sleep, always.
+# CONFIG_PM_ENABLE is not set
+# CONFIG_FREERTOS_USE_TICKLESS_IDLE is not set
 # Keep non-ISR FreeRTOS and ringbuffer functions in flash so BT+Wi-Fi+PM fit in IRAM.
 CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
