@@ -47,6 +47,13 @@ class ClientService extends ChangeNotifier {
   List<String> missingPermissions = [];
   void Function(String address)? onOpenMessages;
 
+  /// The network's answer to a USSD code: (code, ok, text). [text] is the
+  /// response, or the error code when [ok] is false.
+  void Function(String code, bool ok, String text)? onUssdResult;
+
+  /// A USSD code sent to the SIM phone and still waiting for its answer.
+  String ussdPending = '';
+
   static const _permissionLabels = {
     'android.permission.RECORD_AUDIO': 'المايكروفون',
     'android.permission.READ_CONTACTS': 'جهات الاتصال',
@@ -636,6 +643,15 @@ class ClientService extends ChangeNotifier {
           error: '${msg['error'] ?? ''}',
         );
         if (msg['status'] == 'sent') _requestThread();
+      case TrrnProtocol.ussdResult:
+        final code = '${msg['code'] ?? ''}';
+        if (code == ussdPending) ussdPending = '';
+        final ok = msg['ok'] == true;
+        onUssdResult?.call(
+          code,
+          ok,
+          ok ? '${msg['response'] ?? ''}' : '${msg['error'] ?? ''}',
+        );
       case TrrnProtocol.result:
         if (msg['ok'] != true) {
           lastError =
@@ -970,11 +986,27 @@ class ClientService extends ChangeNotifier {
 
   void dial(String number, {int? subId}) {
     if (number.trim().isEmpty) return;
+    if (isUssdCode(number)) {
+      sendUssd(number, subId: subId);
+      return;
+    }
     _callOutgoing = true;
     callNumber = number.trim();
     callSubId = subId ?? -1;
     _send(TrrnProtocol.dial, {'number': callNumber, 'subId': ?subId});
     _callKit.outgoing(callNumber, contacts.nameFor(callNumber));
+  }
+
+  /// Runs a USSD code (like *100#) on the SIM phone; the answer comes back
+  /// through [onUssdResult].
+  void sendUssd(String code, {int? subId}) {
+    if (_channel == null) {
+      onUssdResult?.call(code.trim(), false, 'offline');
+      return;
+    }
+    ussdPending = code.trim();
+    _send(TrrnProtocol.ussd, {'code': ussdPending, 'subId': ?subId});
+    notifyListeners();
   }
 
   void toggleSpeaker() {

@@ -240,6 +240,11 @@ class TrrnApplication : Application() {
                     "dial" -> result.success(
                         dial(call.argument<String>("number") ?: "", call.argument<Int>("subId") ?: -1)
                     )
+                    "ussd" -> sendUssd(
+                        call.argument<String>("code") ?: "",
+                        call.argument<Int>("subId") ?: -1,
+                        result,
+                    )
                     "sendSms" -> result.success(
                         sendSms(
                             call.argument<String>("to") ?: "",
@@ -1040,6 +1045,60 @@ class TrrnApplication : Application() {
         accountFor(subId)?.let { extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it) }
         telecom.placeCall(Uri.fromParts("tel", number, null), extras)
         return true
+    }
+
+    /**
+     * Sends a USSD code (such as *100#) on [subId] and answers [result] with
+     * {ok, response} or {ok: false, error}. Only one-shot codes: Android has
+     * no public API to answer the next step of a USSD menu.
+     */
+    @SuppressLint("MissingPermission")
+    private fun sendUssd(code: String, subId: Int, result: MethodChannel.Result) {
+        if (code.isBlank()) {
+            result.success(mapOf("ok" to false, "error" to "empty"))
+            return
+        }
+        var answered = false
+        fun answer(value: Map<String, Any>) {
+            if (answered) return
+            answered = true
+            result.success(value)
+        }
+        try {
+            val base = getSystemService(TelephonyManager::class.java)
+            val telephony = if (subId > 0) base.createForSubscriptionId(subId) else base
+            telephony.sendUssdRequest(
+                code,
+                object : TelephonyManager.UssdResponseCallback() {
+                    override fun onReceiveUssdResponse(
+                        telephonyManager: TelephonyManager,
+                        request: String,
+                        response: CharSequence,
+                    ) {
+                        mainHandler.post { answer(mapOf("ok" to true, "response" to response.toString())) }
+                    }
+
+                    override fun onReceiveUssdResponseFailed(
+                        telephonyManager: TelephonyManager,
+                        request: String,
+                        failureCode: Int,
+                    ) {
+                        val error = when (failureCode) {
+                            TelephonyManager.USSD_RETURN_FAILURE -> "network"
+                            TelephonyManager.USSD_ERROR_SERVICE_UNAVAIL -> "unavailable"
+                            else -> "failed_$failureCode"
+                        }
+                        mainHandler.post { answer(mapOf("ok" to false, "error" to error)) }
+                    }
+                },
+                mainHandler,
+            )
+            // Some networks never answer: don't leave the other phone waiting.
+            mainHandler.postDelayed({ answer(mapOf("ok" to false, "error" to "timeout")) }, 60_000)
+        } catch (e: Exception) {
+            android.util.Log.w("Trrn", "USSD failed: $e")
+            answer(mapOf("ok" to false, "error" to (e.message ?: "failed")))
+        }
     }
 
     @Suppress("DEPRECATION")

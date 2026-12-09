@@ -482,6 +482,9 @@ class HostService extends ChangeNotifier {
         };
         _dialed = '${msg['number'] ?? ''}';
         _relayed = true;
+      case TrrnProtocol.ussd:
+        await _runUssd(ws, msg);
+        return;
       case TrrnProtocol.sendSms:
         method = 'sendSms';
         args = {
@@ -543,6 +546,35 @@ class HostService extends ChangeNotifier {
         }),
       );
       _log('فشل $type: ${e.message}');
+    }
+  }
+
+  /// Runs a USSD code for the other phone and sends back the network's
+  /// answer, which Android would otherwise show only on this phone's screen.
+  Future<void> _runUssd(WebSocket ws, Map<String, Object?> msg) async {
+    final code = '${msg['code'] ?? ''}'.trim();
+    _log('كود USSD من التليفون التاني: $code');
+    Map<String, Object?> reply;
+    try {
+      final res = await _methods.invokeMapMethod<String, Object?>('ussd', {
+        'code': code,
+        'subId': _simFor(msg['subId'], simSettings.callSim),
+      });
+      reply = {
+        'ok': res?['ok'] == true,
+        'response': '${res?['response'] ?? ''}',
+        'error': '${res?['error'] ?? ''}',
+      };
+    } on PlatformException catch (e) {
+      reply = {'ok': false, 'error': e.code};
+    }
+    if (reply['ok'] != true) _log('فشل كود USSD: ${reply['error']}');
+    try {
+      ws.add(
+        TrrnProtocol.encode(TrrnProtocol.ussdResult, {'code': code, ...reply}),
+      );
+    } catch (_) {
+      // The other phone disconnected while the network was answering.
     }
   }
 

@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../callkit.dart';
 import '../client_service.dart';
+import '../protocol.dart' show isUssdCode;
 import '../ui/audio_ui.dart';
 import '../ui/glass.dart';
 import '../ui/incall_ui.dart';
@@ -95,13 +96,48 @@ class _ClientScreenState extends State<ClientScreen>
   }
 
   /// Calls a number, asking which SIM first when the settings say so.
+  /// A USSD code (like *100#) is run on the SIM phone instead of called.
   Future<void> _dial(String number) async {
     int? subId;
     if (_client.askCallSim) {
       subId = await pickSim(context, _client.sims, 'تتصل من أنهي خط؟');
       if (subId == null) return;
     }
+    final ussd = isUssdCode(number);
     _client.dial(number, subId: subId);
+    if (ussd && _client.ussdPending.isNotEmpty && mounted) {
+      unawaited(showToast(context, 'بنبعت الكود ${number.trim()}…'));
+    }
+  }
+
+  /// Shows the network's answer to a USSD code run on the SIM phone.
+  void _showUssdResult(String code, bool ok, String text) {
+    if (!mounted) return;
+    final message = ok
+        ? (text.trim().isEmpty ? 'الكود اتنفذ' : text)
+        : switch (text) {
+            'offline' => 'مش متوصل بتليفون الخط',
+            'timeout' => 'الشبكة ما ردتش على الكود',
+            'unavailable' => 'خدمة الأكواد مش متاحة على الخط ده دلوقتي',
+            'network' => 'الشبكة رفضت الكود',
+            _ => 'الكود ما اشتغلش ($text)',
+          };
+    showDialog<void>(
+      context: context,
+      builder: (context) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text(code, textDirection: TextDirection.ltr),
+          content: SingleChildScrollView(child: Text(message)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('تمام'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -112,6 +148,7 @@ class _ClientScreenState extends State<ClientScreen>
     // Demo limitation: iOS suspends the app in the background, so keep it open.
     if (Platform.isIOS) WakelockPlus.enable();
     _client.onOpenMessages = _handleOpenMessages;
+    _client.onUssdResult = _showUssdResult;
     _client.init().then((_) {
       if (Platform.isAndroid) _client.requestPermissions();
       _checkPendingOpenAddress();
@@ -151,6 +188,7 @@ class _ClientScreenState extends State<ClientScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _client.onOpenMessages = null;
+    _client.onUssdResult = null;
     if (Platform.isIOS) WakelockPlus.disable();
     _inCall.dispose();
     super.dispose();

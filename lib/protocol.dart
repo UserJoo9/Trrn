@@ -15,6 +15,8 @@ class TrrnProtocol {
   static const String answer = 'answer';
   static const String hangUp = 'hang_up';
   static const String dial = 'dial'; // {number, subId?}
+  // {code, subId?}: run a USSD code such as *100# on the SIM phone.
+  static const String ussd = 'ussd';
   static const String sendSms = 'send_sms'; // {to, body, subId?, ref?}
   static const String speaker = 'speaker'; // {on}
   static const String contactsGet = 'contacts_get';
@@ -48,6 +50,8 @@ class TrrnProtocol {
   // {threadId, address, before, list: [{id, threadId, address, body, ts, outgoing, status, subId}]}
   static const String thread = 'thread';
   static const String smsStatus = 'sms_status'; // {ref, status: sent|failed}
+  // {code, ok, response?, error?}: the network's answer to a USSD code.
+  static const String ussdResult = 'ussd_result';
   // {method: root|board, root, streaming, uplink}
   static const String audio = 'audio';
   // {available, muted, held, canHold}: in-call controls on the SIM phone
@@ -163,6 +167,14 @@ class CallEntry {
     'duration': duration,
     'subId': subId,
   };
+}
+
+/// Whether [number] is a USSD code (like *100# or #123#) rather than a
+/// number to call: starts with * or #, ends with #, and holds only digits,
+/// * and #. Codes with a comma or plus (pause, international) are calls.
+bool isUssdCode(String number) {
+  final n = number.trim();
+  return n.length >= 3 && RegExp(r'^[*#][0-9*#]*#$').hasMatch(n);
 }
 
 /// The key two phone numbers are matched on: the last 10 digits, so
