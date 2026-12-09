@@ -69,7 +69,7 @@ class AudioChoice {
   ]) => switch (value) {
     'root' =>
       !root
-          ? 'مفيش روت على التليفون ده'
+          ? 'مفيش روت، أو Trrn مش واخد صلاحية روت (Magisk / KernelSU)'
           : rootGranted && rootTelephonyTx
           ? 'جاهز · الصوت في الاتجاهين'
           : rootGranted

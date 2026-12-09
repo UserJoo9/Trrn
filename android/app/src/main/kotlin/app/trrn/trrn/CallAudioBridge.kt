@@ -20,6 +20,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import rikka.shizuku.Shizuku
 
 /**
@@ -119,10 +120,32 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         false
     }
 
-    /** Whether an su binary exists; root access itself is only asked for when audio starts. */
-    private fun rootAvailable(): Boolean =
-        listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/debug_ramdisk/su")
-            .any { File(it).exists() }
+    /**
+     * Whether su is usable here; root access itself is only asked for when
+     * audio starts. KernelSU and APatch show su only to apps already granted
+     * root in their manager, so when no su file is visible we also try
+     * running it once (cached for a short while).
+     */
+    private fun rootAvailable(): Boolean {
+        if (listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/debug_ramdisk/su")
+                .any { File(it).exists() }
+        ) return true
+        val now = System.currentTimeMillis()
+        if (now - suCheckedAt < 30_000) return suRuns
+        suCheckedAt = now
+        suRuns = try {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "id -u"))
+            val done = proc.waitFor(3, TimeUnit.SECONDS)
+            if (!done) proc.destroy()
+            done && proc.exitValue() == 0 && proc.inputStream.bufferedReader().readText().trim() == "0"
+        } catch (e: Exception) {
+            false
+        }
+        Log.i(TAG, "su exec check: $suRuns")
+        return suRuns
+    }
+    private var suCheckedAt = 0L
+    private var suRuns = false
 
     private fun status(): Map<String, Any> = mapOf(
         "shizuku" to shizukuState(),
@@ -157,7 +180,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
             val tx = kv["telephony_tx"] == "1"
             rootGranted = ok
             rootTelephonyTx = tx
-            Log.i(TAG, "root probe ok=$ok uid=$uid tx=$tx out=${kv["outputs"]} pcm=${kv["pcm"]} err=${err.take(200)}")
+            Log.i(TAG, "root probe ok=$ok uid=$uid tx=$tx interceptable=${kv["interceptable"]} out=${kv["outputs"]} pcm=${kv["pcm"]} err=${err.take(200)}")
             mapOf(
                 "ok" to ok,
                 "uid" to uid,

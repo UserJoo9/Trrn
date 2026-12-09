@@ -85,6 +85,7 @@ flowchart LR
 | Caller name | iPhone contact name first, then SIM-phone contact name, then the number | |
 | Contacts and recents | SIM phone's contacts and call log, synced to the client | |
 | SMS | Receive and send, threaded chat view | See SMS caveat in [limitations](#known-limitations-and-weaknesses) |
+| USSD codes | Dial a code like `*100#` from the client; the SIM phone runs it and the network's reply is shown on the client | One-shot codes only; multi-step USSD menus are not possible with public Android APIs |
 | Dual SIM | Per SIM: relay calls yes/no, relay SMS yes/no; default SIM or "ask every time" | |
 | Reconnect | Client finds the host again after a Wi-Fi change using a stable host id | |
 | Wake on call (iOS) | BLE GATT beacon on the SIM phone tries to wake the iPhone app | Not reliable on its own, see [iOS limitations](#ios-background-limits) |
@@ -146,11 +147,12 @@ What we found:
 
 On a rooted SIM phone, a helper process runs as `uid 0` (`app_process` via `su`) and:
 
-- records the far-end voice with `AudioRecord(VOICE_DOWNLINK)` (fallback `VOICE_CALL`);
-- plays your voice into the call with an `AudioTrack` routed to an output device of type `AudioDeviceInfo.TYPE_TELEPHONY` (the modem's TX path), if the phone's audio HAL exposes one;
+- on Android 13+, first tries the call-audio-interception API (`getCallUplinkInjectionAudioTrack` / `getCallDownlinkExtractionAudioRecord`, in `MODE_CALL_REDIRECT`) when `isPstnCallAudioInterceptable()` is true;
+- otherwise records the far-end voice with `AudioRecord(VOICE_DOWNLINK)` (fallback `VOICE_CALL`);
+- and plays your voice into the call with an `AudioTrack` routed to an output device of type `AudioDeviceInfo.TYPE_TELEPHONY` (the modem's TX path), if the phone's audio HAL exposes one;
 - grants `MANAGE_ONGOING_CALLS` and registers Trrn's companion `InCallService`.
 
-The app has a "prepare and test root" button that triggers the superuser prompt ahead of time and reports whether a `TYPE_TELEPHONY` output exists.
+The app has a "prepare and test root" button that triggers the superuser prompt ahead of time and reports whether a `TYPE_TELEPHONY` output or the interception API is available. On KernelSU / APatch, grant Trrn root in the manager app first: `su` is invisible to apps that weren't granted.
 
 What we found:
 

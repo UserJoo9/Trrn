@@ -121,7 +121,9 @@ object CallAudioCapture {
                 Log.w(TAG, "downlink source=$source failed: $e")
             }
         }
-        if (!redirectSet && Process.myUid() == 2000) extractionRecord(context)?.let { return it }
+        if (!redirectSet && (Process.myUid() == 2000 || Process.myUid() == 0)) {
+            extractionRecord(context)?.let { return it }
+        }
         throw lastError ?: IllegalStateException("No call downlink audio source available")
     }
 
@@ -284,6 +286,22 @@ object CallAudioCapture {
                 return it
             }
             Log.i(TAG, "UPLINKTEST trying TYPE_TELEPHONY route fallback")
+        } else {
+            // Root: try the Android 13+ call audio interception API first
+            // (uid 0 passes CALL_AUDIO_INTERCEPTION), then the older
+            // TYPE_TELEPHONY route below.
+            Log.i(TAG, "root uplink: SDK_INT=${Build.VERSION.SDK_INT} audioMode=${audio.mode}")
+            if (Build.VERSION.SDK_INT >= 33) {
+                enterCallRedirect(audio)
+                openInjectionUplink(audio)?.let {
+                    Log.i(TAG, "root uplink path=injection")
+                    return it
+                }
+                // No injection track: leave the redirect mode so the normal
+                // call path and VOICE_DOWNLINK keep working.
+                leaveCallRedirect(context)
+            }
+            Log.i(TAG, "root uplink: trying TYPE_TELEPHONY route")
         }
         var telephonyOut: AudioDeviceInfo? = null
         for (attempt in 0 until 4) {
@@ -580,12 +598,20 @@ object CallAudioCapture {
         val context = PrivilegedContext(systemContext())
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val outs = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList().orEmpty()
-        val hasTx = outs.any { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+        // Android 13+: the call audio interception API can carry the voice
+        // even where no TYPE_TELEPHONY output is listed.
+        val interceptable = Build.VERSION.SDK_INT >= 33 && audio != null && try {
+            AudioManager::class.java.getMethod("isPstnCallAudioInterceptable").invoke(audio) == true
+        } catch (e: Throwable) {
+            false
+        }
+        val hasTx = interceptable || outs.any { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
         val outList = outs.joinToString(",") { "${it.type}:${it.productName}" }
         val pcm = shell("grep -iE 'incall|voice|call|modem|mm' /proc/asound/pcm 2>/dev/null | head -n 6 | tr '\\n' ';'")
         println("uid=$uid")
         println("telephony_tx=${if (hasTx) 1 else 0}")
         println("outputs=$outList")
+        println("interceptable=${if (interceptable) 1 else 0}")
         if (pcm.isNotBlank()) println("pcm=$pcm")
     }
 }
