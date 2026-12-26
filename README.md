@@ -1,15 +1,17 @@
 <div align="center">
 
-<img src="assets/icon/icon-1024.png" width="104" height="104" alt="Trn logo" />
+<img src="assets/icon/icon-1024.png" width="104" height="104" alt="Trrn logo" />
 
-# Trn (ترن)
+# Trrn (تررن)
 
 **Use the SIM in one phone from another phone.**
-A cheap Android phone holds the SIM and stays at home; Trn relays its calls, SMS, contacts and call log to the phone you actually carry, over Wi-Fi.
+A cheap Android phone holds the SIM and stays at home; Trrn relays its calls, SMS, contacts and call log to the phone you actually carry, over Wi-Fi.
+
+> Formerly published as **TRN**. Old links to `/Trn` still redirect here, and the code identifiers (package `trrn`, `_trrn._tcp`, `TRRN_FW_VERSION`) never changed.
 
 **English** · [العربية](README.ar.md)
 
-[![Build & Release](https://github.com/UserJoo9/Trn/actions/workflows/build.yml/badge.svg)](https://github.com/UserJoo9/Trn/actions/workflows/build.yml)
+[![Build & Release](https://github.com/UserJoo9/Trrn/actions/workflows/build.yml/badge.svg)](https://github.com/UserJoo9/Trrn/actions/workflows/build.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Flutter](https://img.shields.io/badge/Flutter-Dart%203.14%2B-02569B?logo=flutter&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-9%2B%20(API%2028)-3DDC84?logo=android&logoColor=white)
@@ -20,21 +22,21 @@ A cheap Android phone holds the SIM and stays at home; Trn relays its calls, SMS
 </div>
 
 > [!IMPORTANT]
-> **Trn is an experimental, unfinished project, published so others can continue it.**
+> **Trrn is an experimental, unfinished project, published so others can continue it.**
 > Calls (ringing, answer, hang up, dial, caller ID), SMS, contacts, recents and per-SIM control work today without any extra hardware.
 > **Live two-way call *audio* is the unsolved part.** It works only with the optional ESP32 board on a USB cable; the root and no-root (Shizuku) methods are implemented or prototyped but have **not** been proven end to end on any phone we own. Read [Project status](#project-status) and [What we could not achieve](#what-we-could-not-achieve) before you build anything.
 
 ---
 
-## Why Trn exists
+## Why Trrn exists
 
 Some phones cannot use the cellular network where their owner lives. The case that started this project is Egypt, where an imported phone whose customs duty has not been paid is blocked by IMEI about 90 days after first use on a local network, but keeps working on Wi-Fi. The duty on a flagship can be close to the price of the phone itself.
 
-Trn's idea: put your SIM in a second, cheap, legally registered Android phone (the **SIM phone**, or *host*), leave it at home on a charger, and use your main phone (the **carried phone**, or *client*, usually an iPhone) as if the SIM were inside it: incoming calls ring on it, you answer and dial from it, read and send SMS, see contacts and recents.
+Trrn's idea: put your SIM in a second, cheap, legally registered Android phone (the **SIM phone**, or *host*), leave it at home on a charger, and use your main phone (the **carried phone**, or *client*, usually an iPhone) as if the SIM were inside it: incoming calls ring on it, you answer and dial from it, read and send SMS, see contacts and recents.
 
 The same setup is useful anywhere you want one line on two devices, for example a work SIM in a drawer phone.
 
-Trn is meant to work **both ways** (Android SIM phone to iPhone, and later iPhone/any phone as host), but today only the **Android SIM phone to iPhone or Android client** direction is built.
+Trrn is meant to work **both ways** (Android SIM phone to iPhone, and later iPhone/any phone as host), but today only the **Android SIM phone to iPhone or Android client** direction is built.
 
 ---
 
@@ -65,13 +67,13 @@ flowchart LR
     Ble -.->|"wake on call / SMS"| Client
 ```
 
-1. The **SIM phone** runs the Trn Android app in *host* mode. A foreground service keeps a Flutter engine alive, listens to Android Telecom and SMS, and serves the client over the local network (mDNS `_trrn._tcp`).
+1. The **SIM phone** runs the Trrn Android app in *host* mode. A foreground service keeps a Flutter engine alive, listens to Android Telecom and SMS, and serves the client over the local network (mDNS `_trrn._tcp`).
 2. The **carried phone** runs the same app in *client* mode, discovers the host on the same Wi-Fi or hotspot, and pairs with a 6-digit PIN.
 3. Signalling (ring, answer, hang up, dial, DTMF, mute, hold), contacts, recents and SMS go over a WebSocket. Call audio, when a working audio method exists, goes over UDP as 16 kHz mono PCM.
 4. On iOS the client uses **CallKit**, so calls look like normal iPhone calls, and a Bluetooth LE channel tries to wake the app when a call or SMS arrives.
 
 > [!NOTE]
-> Trn works **only on a local network** today (same Wi-Fi, or the carried phone joined to the SIM phone's hotspot). There is no internet relay yet. See [Open problems](#open-problems-how-you-can-get-a-better-result).
+> Trrn works **only on a local network** today (same Wi-Fi, or the carried phone joined to the SIM phone's hotspot). There is no internet relay yet. See [Open problems](#open-problems-how-you-can-get-a-better-result).
 
 ---
 
@@ -119,13 +121,13 @@ UI language: the app's interface is currently **Arabic only** (strings are hard-
 
 ## Call audio: the hard problem
 
-Everything about a call except its audio is available to a normal Android app. **The audio of a cellular call is not.** Since Android 10, normal apps cannot record the far-end voice of a phone call, and no Android version lets a normal app inject audio into the uplink (what the other person hears). That is a platform security decision, not a bug in Trn.
+Everything about a call except its audio is available to a normal Android app. **The audio of a cellular call is not.** Since Android 10, normal apps cannot record the far-end voice of a phone call, and no Android version lets a normal app inject audio into the uplink (what the other person hears). That is a platform security decision, not a bug in Trrn.
 
-So the host needs *some* privileged or external path to the call audio. Trn has three, which the user chooses between. Root is never required.
+So the host needs *some* privileged or external path to the call audio. Trrn has three, which the user chooses between. Root is never required.
 
 ### Method 1: ESP32 board as a Bluetooth car kit (works, with a cable)
 
-An original **ESP32** (WROOM-32 or WROVER; ESP32-S2/S3/C3/C6 and ESP8266 have no Classic Bluetooth and **cannot** do this) runs the `trrn-bridge` firmware and pairs with the SIM phone as a **Bluetooth hands-free device (HFP)**, exactly like a car kit. Android happily sends call audio to a car kit and takes the "car microphone" as the uplink. The board then moves that audio to the Trn app on the SIM phone, which relays it to the carried phone.
+An original **ESP32** (WROOM-32 or WROVER; ESP32-S2/S3/C3/C6 and ESP8266 have no Classic Bluetooth and **cannot** do this) runs the `trrn-bridge` firmware and pairs with the SIM phone as a **Bluetooth hands-free device (HFP)**, exactly like a car kit. Android happily sends call audio to a car kit and takes the "car microphone" as the uplink. The board then moves that audio to the Trrn app on the SIM phone, which relays it to the carried phone.
 
 ```
 caller ⇄ cellular ⇄ SIM phone ⇄ (Bluetooth HFP) ⇄ ESP32 ⇄ (USB OTG cable) ⇄ SIM phone app ⇄ (Wi-Fi) ⇄ iPhone
@@ -150,9 +152,9 @@ On a rooted SIM phone, a helper process runs as `uid 0` (`app_process` via `su`)
 - on Android 13+, first tries the call-audio-interception API (`getCallUplinkInjectionAudioTrack` / `getCallDownlinkExtractionAudioRecord`, in `MODE_CALL_REDIRECT`) when `isPstnCallAudioInterceptable()` is true;
 - otherwise records the far-end voice with `AudioRecord(VOICE_DOWNLINK)` (fallback `VOICE_CALL`);
 - and plays your voice into the call with an `AudioTrack` routed to an output device of type `AudioDeviceInfo.TYPE_TELEPHONY` (the modem's TX path), if the phone's audio HAL exposes one;
-- grants `MANAGE_ONGOING_CALLS` and registers Trn's companion `InCallService`.
+- grants `MANAGE_ONGOING_CALLS` and registers Trrn's companion `InCallService`.
 
-The app has a "prepare and test root" button that triggers the superuser prompt ahead of time and reports whether a `TYPE_TELEPHONY` output or the interception API is available. On KernelSU / APatch, grant Trn root in the manager app first: `su` is invisible to apps that weren't granted.
+The app has a "prepare and test root" button that triggers the superuser prompt ahead of time and reports whether a `TYPE_TELEPHONY` output or the interception API is available. On KernelSU / APatch, grant Trrn root in the manager app first: `su` is invisible to apps that weren't granted.
 
 What we found:
 
@@ -215,8 +217,8 @@ Devices the maintainers actually tested on:
 ### Build and test
 
 ```bash
-git clone https://github.com/UserJoo9/Trn.git
-cd Trn
+git clone https://github.com/UserJoo9/Trrn.git
+cd Trrn
 flutter pub get
 flutter analyze
 flutter test
@@ -231,8 +233,8 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 
 Then on the SIM phone:
 
-1. Open Trn and choose **SIM phone**. Grant phone, call log, contacts, SMS, microphone, notifications, Bluetooth and "display over other apps".
-2. Exclude Trn from battery optimisation (and on Huawei/Xiaomi/Samsung, allow background/auto-start). The foreground service must survive.
+1. Open Trrn and choose **SIM phone**. Grant phone, call log, contacts, SMS, microphone, notifications, Bluetooth and "display over other apps".
+2. Exclude Trrn from battery optimisation (and on Huawei/Xiaomi/Samsung, allow background/auto-start). The foreground service must survive.
 3. Note the 6-digit pairing PIN.
 4. Pick a call-audio method (ESP32 board or root). Without one, calls still ring and can be answered or placed from the carried phone, but there is no voice relay.
 
@@ -252,7 +254,7 @@ Install the same APK and choose **Carried phone**.
 
 ### Pre-built binaries
 
-Download the latest version from the [Releases page](https://github.com/UserJoo9/Trn/releases/latest). Each release has four files, named after its version tag (for example `v1.0.0`):
+Download the latest version from the [Releases page](https://github.com/UserJoo9/Trrn/releases/latest). Each release has four files, named after its version tag (for example `v1.0.0`):
 
 | File | What it is |
 | --- | --- |
@@ -283,7 +285,7 @@ Source: [`firmware/trrn-bridge/`](firmware/trrn-bridge) (ESP-IDF C project). Bun
 
 ### Flash it (first time)
 
-Download `trrn-bridge-merged-vX.Y.Z.bin` from the [latest release](https://github.com/UserJoo9/Trn/releases/latest), then from any computer:
+Download `trrn-bridge-merged-vX.Y.Z.bin` from the [latest release](https://github.com/UserJoo9/Trrn/releases/latest), then from any computer:
 
 ```bash
 pip install esptool
@@ -307,7 +309,7 @@ idf.py -p <serial-port> flash monitor
 
 1. On the SIM phone, pair Bluetooth with **Trrn Bridge** and allow call/contacts access.
 2. Connect the board to the SIM phone with the OTG cable.
-3. In Trn, choose **ESP mode** and open **ESP board setup** to check status, update firmware or set Wi-Fi (for OTA only).
+3. In Trrn, choose **ESP mode** and open **ESP board setup** to check status, update firmware or set Wi-Fi (for OTA only).
 
 > [!WARNING]
 > If the board cannot join a configured Wi-Fi it falls back to a network named `Trrn` with password `trrn12345` (compile-time default in `Kconfig.projbuild`). This is a publicly known password. Change `CONFIG_TRRN_WIFI_PASSWORD` in `idf.py menuconfig` for your own builds, and set Wi-Fi from the app.
@@ -376,7 +378,7 @@ assets/firmware/          firmware bundled into the app for updates
 
 ### General
 
-- **Same network only.** Both phones must be on the same Wi-Fi or hotspot. Away from home, Trn does nothing today.
+- **Same network only.** Both phones must be on the same Wi-Fi or hotspot. Away from home, Trrn does nothing today.
 - **No working call audio without extra hardware** on the phones we tested. The ESP32 board is the only proven method, and it needs a cable.
 - **Arabic-only UI**, hard-coded strings.
 - **Small test matrix**: essentially one SIM phone (S21 Ultra US), one iPhone, one ESP32. Expect device-specific breakage, especially on Xiaomi/Huawei/Samsung battery management.
@@ -385,14 +387,14 @@ assets/firmware/          firmware bundled into the app for updates
 
 ### iOS background limits
 
-- iOS suspends apps in the background. Trn's BLE wake channel (CoreBluetooth state restoration) helps but is **not reliable**, and it stops entirely if the user force-quits the app. **In practice the app must be open** to receive calls.
+- iOS suspends apps in the background. Trrn's BLE wake channel (CoreBluetooth state restoration) helps but is **not reliable**, and it stops entirely if the user force-quits the app. **In practice the app must be open** to receive calls.
 - The proper fixes need a **paid Apple Developer Program account (US$99/year)**: either the **Local Push Connectivity** entitlement (`NEAppPushProvider`, works on a local Wi-Fi without a server, entitlement must be requested from Apple) or **VoIP push (PushKit)** through a small server that the SIM phone notifies.
 - With a free Apple ID, apps expire after **7 days**, and VoIP push / Local Push are unavailable.
-- iOS gives no API to add mute/keypad buttons inside the CallKit Dynamic Island; tapping it opens Trn's own in-call screen.
+- iOS gives no API to add mute/keypad buttons inside the CallKit Dynamic Island; tapping it opens Trrn's own in-call screen.
 
 ### Android SIM phone
 
-- Must stay powered, on Wi-Fi, with Trn's foreground service alive. Aggressive OEM battery managers can kill it.
+- Must stay powered, on Wi-Fi, with Trrn's foreground service alive. Aggressive OEM battery managers can kill it.
 - US carrier-locked phones can misbehave with foreign SIMs (SMS failures on the S21 Ultra with an Egyptian SIM) and cannot be rooted.
 - Samsung kills Shizuku on screen lock unless `block_usb_lock` is disabled.
 - The SIM phone's own earpiece volume is lowered during relayed calls rather than truly silenced in some modes.
@@ -408,7 +410,7 @@ assets/firmware/          firmware bundled into the app for updates
 
 ## Security model (read this)
 
-Trn was built as a home prototype. Before trusting it on an untrusted network, know that:
+Trrn was built as a home prototype. Before trusting it on an untrusted network, know that:
 
 - **Pairing is a 6-digit PIN**, sent in the `hello` message over a **plain (`ws://`) WebSocket**. Anyone on the same network can sniff it.
 - **The control channel is not encrypted**: contacts, call log, SMS text and phone numbers travel in clear text on the LAN.
@@ -416,7 +418,7 @@ Trn was built as a home prototype. Before trusting it on an untrusted network, k
 - The BLE wake beacon broadcasts a 4-byte PIN hash.
 - The ESP32 fallback Wi-Fi password is public (`trrn12345`).
 
-Use Trn only on a network you control. Replacing this with TLS / a PAKE (e.g. SPAKE2) or Noise handshake is a top open task. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+Use Trrn only on a network you control. Replacing this with TLS / a PAKE (e.g. SPAKE2) or Noise handshake is a top open task. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -427,7 +429,7 @@ Use Trn only on a network you control. Replacing this with TLS / a PAKE (e.g. SP
 3. **Root audio on a real device.** Never verified; the one rootable candidate (Mate 10 Lite) has no telephony TX path.
 4. **Reliable iPhone background operation** without a paid Apple account.
 5. **Android 8 support on `main`** (patch tested only for launching on the Mate 10 Lite).
-6. **Using Trn outside the home network.**
+6. **Using Trrn outside the home network.**
 7. **The reverse direction** (SIM in an iPhone, used from Android): iOS exposes no call-control or call-audio APIs to apps, so an iPhone cannot be a host.
 
 ---
@@ -450,7 +452,7 @@ Ordered by expected impact. If you take one on, open an issue first so others kn
 1. **Prove the Shizuku uplink on a non-Samsung phone.** Get an Android 13+ MediaTek or Pixel phone (reported to work: Galaxy A15 5G, Redmi Note 13 Pro 4G, POCO F6). Implement an `AudioTrack` with a `com.android.shell` attribution context, `USAGE_CALL_ASSISTANT` (17), `CONTENT_TYPE_SPEECH`, `MODE_CALL_REDIRECT` and PSTN call-redirection, and run a **beep test**: play a tone during a real call and confirm the far end hears it. If it works, this removes the need for any hardware on supported phones. Make the method user-selectable and keep the board as fallback.
 2. **Root on a phone with a telephony TX path.** On a rooted non-Samsung device, check `dumpsys media.audio_policy` for a `TELEPHONY_TX` output and test `CallAudioHelper`'s uplink; for HALs without it, explore `tinymix`/`tinyalsa` routing (one report exists for a Samsung A52).
 3. **Remove the ESP32 cable.** Options: ESP32 (Bluetooth only) + ESP32-C5 on 5 GHz Wi-Fi wired over UART; or a USB-C OTG Y-cable/hub with charge input so the board has stable power. Measure loss and latency during real calls.
-4. **Internet relay** so Trn works away from home: WireGuard/Tailscale-style tunnel, or a small relay server with TURN-like forwarding. Must keep latency low.
+4. **Internet relay** so Trrn works away from home: WireGuard/Tailscale-style tunnel, or a small relay server with TURN-like forwarding. Must keep latency low.
 5. **iOS background**: with a paid developer account, implement Local Push Connectivity (local network) and/or PushKit VoIP push via a minimal server.
 6. **Security hardening**: TLS or Noise for the control channel, a PAKE for pairing, standard AEAD (e.g. ChaCha20-Poly1305) for voice, per-session keys.
 7. **Merge Android 8 (API 26) support**: the patch uses hidden `ITelephony.endCall`, per-SIM `PhoneStateListener` binding by reflection before Android 10, and window-flag fallbacks for the call overlay; it also needs lint fixes (`AudioTrack.Builder.setContext` needs API 34, `Call.Details.state` needs API 31). Ask in an issue for the patch.
@@ -474,6 +476,6 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the workfl
 
 ## License and disclaimer
 
-Trn is licensed under the [Apache License 2.0](LICENSE). Third-party components keep their own licenses (see [NOTICE](NOTICE)).
+Trrn is licensed under the [Apache License 2.0](LICENSE). Third-party components keep their own licenses (see [NOTICE](NOTICE)).
 
-Trn relays your own SIM's calls and messages between your own devices. You are responsible for complying with the laws and operator terms where you live, including rules on device registration, telecom services and call recording. The software is provided "as is", without warranty of any kind.
+Trrn relays your own SIM's calls and messages between your own devices. You are responsible for complying with the laws and operator terms where you live, including rules on device registration, telecom services and call recording. The software is provided "as is", without warranty of any kind.

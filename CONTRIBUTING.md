@@ -1,6 +1,6 @@
-# Contributing to Trn
+# Contributing to Trrn
 
-Thanks for helping. Trn is an experimental project: the most useful contributions are real-device results and fixes for the open problems listed in the [README](README.md#open-problems-how-you-can-get-a-better-result).
+Thanks for helping. Trrn is an experimental project: the most useful contributions are real-device results and fixes for the open problems listed in the [README](README.md#open-problems-how-you-can-get-a-better-result).
 
 ## Before you start
 
@@ -27,7 +27,7 @@ Please include:
 
 - Phone model, chipset (e.g. MediaTek Dimensity 6100+), Android version, security patch
 - Method (ESP32 board, root, Shizuku) and app/firmware version
-- Beep test result: did the far end hear a tone injected by Trn? Did the carried phone hear the caller?
+- Beep test result: did the far end hear a tone injected by Trrn? Did the carried phone hear the caller?
 - Relevant lines from the in-app Log screen and, if possible, `adb shell dumpsys media.audio_policy`
 
 ## Never commit
