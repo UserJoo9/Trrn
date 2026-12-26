@@ -184,10 +184,7 @@ class HostService extends ChangeNotifier {
       });
       await refreshAudioStatus();
       final saved = prefs.getString('audio_method');
-      // 'shizuku' (the hidden UPLINKTEST long-press in host_screen) lasts
-      // until Trrn restarts, then it is back to the board: a test left on
-      // must not silence every call.
-      audioMethod = (saved == 'root' || saved == 'board')
+      audioMethod = (saved == 'root' || saved == 'board' || saved == 'shizuku')
           ? saved!
           : (rootAvailable ? 'root' : 'board');
       _audioSub = _audioFrames.receiveBroadcastStream().listen(_onAudioFrame);
@@ -507,7 +504,9 @@ class HostService extends ChangeNotifier {
         return;
       case TrrnProtocol.audioSettings:
         final m = '${msg['method'] ?? ''}';
-        if (m == 'root' || m == 'board') await setAudioMethod(m);
+        if (m == 'root' || m == 'board' || m == 'shizuku') {
+          await setAudioMethod(m);
+        }
         return;
       case TrrnProtocol.simSettings:
         await updateSimSettings(SimSettings.fromJson(msg['settings']));
@@ -933,15 +932,23 @@ class HostService extends ChangeNotifier {
   /// Asks Shizuku for permission (its own dialog).
   Future<void> requestShizuku() async {
     await _audio.invokeMethod('requestShizuku');
+    // Shizuku answers in its own dialog: pick up the result when it comes.
+    for (var i = 0; i < 20 && shizukuState == 'no_permission'; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await refreshAudioStatus();
+    }
   }
 
   Future<void> setAudioMethod(String method) async {
     if (method != 'root' && method != 'board' && method != 'shizuku') return;
     audioMethod = method;
     final prefs = await SharedPreferences.getInstance();
-    if (method != 'shizuku') await prefs.setString('audio_method', method);
+    await prefs.setString('audio_method', method);
     if (method == 'root' && rootAvailable && !rootGranted) {
       await testRoot();
+    }
+    if (method == 'shizuku' && shizukuState == 'no_permission') {
+      await requestShizuku();
     }
     await _stopAudio();
     await refreshAudioStatus();

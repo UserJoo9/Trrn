@@ -167,7 +167,7 @@ What we found:
 
 [Shizuku](https://shizuku.rikka.app/) lets an app run code as the `shell` user (uid 2000) after a one-time wireless-debugging setup, without root. The shell user holds some privileges normal apps don't.
 
-- **A full-duplex call via Shizuku: works.** The helper runs as the `shell` user through Shizuku, captures the far-end voice and injects your voice back into the call, so both directions are carried with no extra hardware. `MANAGE_ONGOING_CALLS` adds DTMF and mute. The mode is picked from the audio list on the SIM phone screen (restoring the visible switch is in the open pull request; until it lands, long-press the root tile to reach it).
+- **A full-duplex call via Shizuku: works.** The helper runs as the `shell` user through Shizuku, captures the far-end voice and injects your voice back into the call, so both directions are carried with no extra hardware. `MANAGE_ONGOING_CALLS` adds DTMF and mute. The mode is picked from the audio list on the SIM phone screen, next to root and ESP, and the choice is remembered.
 - **Uplink via the Android 13+ call-audio-interception API** (`AudioManager.getCallUplinkInjectionAudioTrack()`, gated by `CALL_AUDIO_INTERCEPTION`, which `com.android.shell` holds): tested on the S21 Ultra (Android 15, Shizuku 13.6) on 2026-12-05.
   - `isPstnCallAudioInterceptable()` returned `true`, the track was routed to `TELEPHONY_TX`, ~35 s of audio was written with **zero errors**, but **the far end heard nothing** (beep test). The Samsung HAL accepts the writes and drops them ("Playback Started: 0").
   - A second attempt in `MODE_CALL_REDIRECT` also failed: downlink extraction threw `UnsupportedOperationException` and no beeps reached the far end. The phone was restored to normal mode.
