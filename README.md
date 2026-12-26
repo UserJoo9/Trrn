@@ -24,7 +24,7 @@ A cheap Android phone holds the SIM and stays at home; Trrn relays its calls, SM
 > [!IMPORTANT]
 > **Trrn is an experimental, unfinished project, published so others can continue it.**
 > Calls (ringing, answer, hang up, dial, caller ID), SMS, contacts, recents and per-SIM control work today without any extra hardware.
-> **Live two-way call *audio* is the unsolved part.** It works only with the optional ESP32 board on a USB cable; the root and no-root (Shizuku) methods are implemented or prototyped but have **not** been proven end to end on any phone we own. Read [Project status](#project-status) and [What we could not achieve](#what-we-could-not-achieve) before you build anything.
+> **Live two-way call *audio* works two ways:** the optional ESP32 board on a USB cable, or **Shizuku with no root and no hardware** on a phone whose firmware allows it. The root method is implemented but has **not** been verified end to end. Read [Project status](#project-status) and [What we could not achieve](#what-we-could-not-achieve) before you build anything.
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 | Call recording | Saves recorded calls as 16 kHz mono WAV on the client | Only records when call audio is flowing |
 | SIM-phone overlay | Dim black screen with caller and timer on the SIM phone during relayed calls | |
 | ESP32 board management | Bluetooth/Wi-Fi setup, firmware update over USB cable or Wi-Fi, logs | From the Android app, no computer needed (USB update has been flaky, see below) |
-| **Live call audio** | **Only with the ESP32 board on a USB OTG cable** | Root and Shizuku methods are not proven, see below |
+| **Live call audio** | **ESP32 board on a USB OTG cable, or Shizuku with no hardware** | Root method still unproven; Shizuku needs a phone whose firmware allows it, see below |
 
 UI language: the app's interface is currently **Arabic only** (strings are hard-coded). Localisation is an open task.
 
@@ -111,7 +111,7 @@ UI language: the app's interface is currently **Arabic only** (strings are hard-
 | Call audio via ESP32 board over Wi-Fi | ❌ Failed (up to 90% packet loss, see below) |
 | Call audio via ESP32 over Bluetooth only | ❌ Failed (throughput far too low) |
 | Call audio via root | ⚠️ Implemented, **never verified** on a rooted phone |
-| Call audio via Shizuku (no root) | ⚠️ Downlink helper in the code but hidden in the UI; uplink injection **failed on Samsung**, untested elsewhere |
+| Call audio via Shizuku (no root) | ✅ Working: a full-duplex call in both directions, no extra hardware | Our S21 Ultra only carried audio after its CSC was changed from the T-Mobile firmware to `XAA`; see [the CSC note](#method-3-shizuku-no-root-works-no-hardware) |
 | Android 8 (API 26) support | 🧪 Patch exists, not merged (main is Android 9+) |
 | iOS background without the app open | ❌ Needs a paid Apple Developer account (not available to us) |
 | Internet (away-from-home) relay | ❌ Not started |
@@ -163,17 +163,20 @@ What we found:
 - Our main test SIM phone (Samsung Galaxy S21 Ultra **SM-G998U**, US Snapdragon) **cannot be rooted**: the US carrier models have no OEM-unlock option (bootloader locked by eFuse), flashing another region's firmware does not unlock it (and Exynos firmware would brick it), and there is no public exploit for current builds. Samsung also removed OEM unlock on new devices with One UI 8 (2025).
 - Rooting usually wipes the phone, trips Samsung Knox permanently, and may break banking/wallet apps. Root is optional for a reason.
 
-### Method 3: Shizuku, no root (prototype; failed on Samsung)
+### Method 3: Shizuku, no root (works, no hardware)
 
 [Shizuku](https://shizuku.rikka.app/) lets an app run code as the `shell` user (uid 2000) after a one-time wireless-debugging setup, without root. The shell user holds some privileges normal apps don't.
 
-- **Downlink and call control via Shizuku: works.** The Shizuku helper can capture the far-end voice and get `MANAGE_ONGOING_CALLS` (for DTMF/mute). This code is in `main` but **hidden from the UI** because without an uplink it is "listen only".
+- **A full-duplex call via Shizuku: works.** The helper runs as the `shell` user through Shizuku, captures the far-end voice and injects your voice back into the call, so both directions are carried with no extra hardware. `MANAGE_ONGOING_CALLS` adds DTMF and mute. The mode is picked from the audio list on the SIM phone screen (restoring the visible switch is in the open pull request; until it lands, long-press the root tile to reach it).
 - **Uplink via the Android 13+ call-audio-interception API** (`AudioManager.getCallUplinkInjectionAudioTrack()`, gated by `CALL_AUDIO_INTERCEPTION`, which `com.android.shell` holds): tested on the S21 Ultra (Android 15, Shizuku 13.6) on 2026-12-05.
   - `isPstnCallAudioInterceptable()` returned `true`, the track was routed to `TELEPHONY_TX`, ~35 s of audio was written with **zero errors**, but **the far end heard nothing** (beep test). The Samsung HAL accepts the writes and drops them ("Playback Started: 0").
   - A second attempt in `MODE_CALL_REDIRECT` also failed: downlink extraction threw `UnsupportedOperationException` and no beeps reached the far end. The phone was restored to normal mode.
-  - **Verdict: on the Samsung S21 Ultra, only the ESP32 board works.** The test code is not in this repository yet.
+  - **What this test missed was the phone, not the method.** It ran on an S21 Ultra carrying US T-Mobile firmware with a changed CSC. After the CSC was set to `XAA` the carrier lock lifted and the same Shizuku path carries a full-duplex call. See the note below. The test code is not in this repository yet.
 - **Samsung kills Shizuku when the screen locks** if "block USB when locked" is on (it restarts `adbd`). Workaround: `adb shell settings put secure block_usb_lock 0`.
 - **Unverified lead from another project:** [sparkcyf/android-voice-sip-agent](https://github.com/sparkcyf/android-voice-sip-agent) (GPL-2.0, Shizuku, no root) reports working two-way PSTN audio on MediaTek and other non-Samsung phones, including **Galaxy A15 5G, Redmi Note 13 Pro 4G, POCO F6**, POCO F3, vivo V30 Lite and a Pixel. Their notes say the far end heard nothing until the `AudioTrack` was created with an attribution context of `com.android.shell` (uid 2000), usage `17` (`USAGE_CALL_ASSISTANT`), `CONTENT_TYPE_SPEECH`, call-redirection mode PSTN and `MODE_CALL_REDIRECT`. **We have not reproduced this.** If you have one of those phones, this is the most valuable experiment you can run (see [Open problems](#open-problems-how-you-can-get-a-better-result)). Their code is GPL-2.0: do not copy it into this Apache-2.0 project; reimplement from the platform APIs.
+
+> [!TIP]
+> **If Shizuku mode is silent, check the phone's firmware region before blaming the method.** A carrier-locked phone, or one whose CSC was changed to another carrier's, can refuse the call-audio path while Shizuku itself runs fine. Ours did: a US T-Mobile `SM-G998U` carried no audio at all until the CSC was set to `XAA`, and then a relayed call was full duplex in both directions. To check yours on Samsung, look at Settings → About phone → Software information → Service provider software version, and compare the CSC code with an unlocked firmware for the same model. Changing the CSC wipes the phone, so do it before you set it up.
 
 ### Rejected on purpose
 
@@ -196,12 +199,12 @@ Devices the maintainers actually tested on:
 
 | Device | Role | Result |
 | --- | --- | --- |
-| Samsung Galaxy S21 Ultra SM-G998U (US, T-Mobile firmware, Android 15) | SIM phone | Calls, contacts, recents work. Audio only via ESP32. Shizuku uplink failed. Cannot be rooted. Outgoing SMS on an Egyptian (WE) SIM returned `resultCode=1`, probably because US firmware lacks IMS/VoWiFi config for that carrier. |
+| Samsung Galaxy S21 Ultra SM-G998U (US, T-Mobile firmware, Android 15) | SIM phone | Calls, contacts, recents work. Audio via the ESP32 board, and via Shizuku once the CSC was changed to `XAA`. Cannot be rooted. Outgoing SMS on an Egyptian (WE) SIM returned `resultCode=1`, probably because US firmware lacks IMS/VoWiFi config for that carrier. |
 | iPhone 17 Pro Max | Client | Works with the app open. |
 | Huawei Mate 10 Lite RNE-L21 (Android 8, Kirin 659) | SIM phone (Android 8 patch) | App launches; no `TELEPHONY_TX` path, so root would not help. Host features not fully tested. Huawei needs "Manage manually" app-launch settings. |
 | ESP32-WROOM-32 DevKit with CP2102 USB-serial | Audio board | Firmware 1.9.6, works over USB OTG. |
 
-**Recommendation for a SIM phone:** a non-US, non-carrier-locked Android 13+ phone, preferably a MediaTek or Pixel device (best chance for the Shizuku uplink), or an unlockable Xiaomi/Redmi if you want root. Buy from a seller with a return window and run the beep test first.
+**Recommendation for a SIM phone:** an Android 13+ phone that is not carrier-locked, preferably a MediaTek or Pixel device, which is where Shizuku works best, or an unlockable Xiaomi/Redmi if you want root. Check the CSC before you buy a used Samsung: a carrier firmware can block the no-hardware audio path even when the hardware is capable. Buy from a seller with a return window and run the beep test first.
 
 ---
 
@@ -424,7 +427,7 @@ Use Trrn only on a network you control. Replacing this with TLS / a PAKE (e.g. S
 
 ## What we could not achieve
 
-1. **No-hardware two-way call audio on our Samsung S21 Ultra.** Shizuku uplink injection and call-redirect mode both failed; root is impossible on that model.
+1. **Two-way call audio with no hardware, for as long as our S21 Ultra carried T-Mobile firmware.** Shizuku was silent on it until the CSC was changed to `XAA`, and then it carried a full-duplex call. Root stays impossible on that model.
 2. **A cable-free ESP32 board.** Wi-Fi on the same chip as the Bluetooth call failed (shared antenna); Bluetooth SPP next to the call was ~10x too slow.
 3. **Root audio on a real device.** Never verified; the one rootable candidate (Mate 10 Lite) has no telephony TX path.
 4. **Reliable iPhone background operation** without a paid Apple account.
@@ -449,7 +452,7 @@ Use Trrn only on a network you control. Replacing this with TLS / a PAKE (e.g. S
 
 Ordered by expected impact. If you take one on, open an issue first so others know.
 
-1. **Prove the Shizuku uplink on a non-Samsung phone.** Get an Android 13+ MediaTek or Pixel phone (reported to work: Galaxy A15 5G, Redmi Note 13 Pro 4G, POCO F6). Implement an `AudioTrack` with a `com.android.shell` attribution context, `USAGE_CALL_ASSISTANT` (17), `CONTENT_TYPE_SPEECH`, `MODE_CALL_REDIRECT` and PSTN call-redirection, and run a **beep test**: play a tone during a real call and confirm the far end hears it. If it works, this removes the need for any hardware on supported phones. Make the method user-selectable and keep the board as fallback.
+1. **Collect more Shizuku results from other phones.** It works on ours (S21 Ultra, after the CSC change) and on a Galaxy A34 reported in issue #11, so what is missing is breadth: which Android 13+ phones carry a full-duplex call with no hardware, and which do not. If you try it, report the model, the CSC or region firmware, the Android version and a **beep test** result in an issue. That turns a one-phone success into a list people can check before they buy a SIM phone.
 2. **Root on a phone with a telephony TX path.** On a rooted non-Samsung device, check `dumpsys media.audio_policy` for a `TELEPHONY_TX` output and test `CallAudioHelper`'s uplink; for HALs without it, explore `tinymix`/`tinyalsa` routing (one report exists for a Samsung A52).
 3. **Remove the ESP32 cable.** Options: ESP32 (Bluetooth only) + ESP32-C5 on 5 GHz Wi-Fi wired over UART; or a USB-C OTG Y-cable/hub with charge input so the board has stable power. Measure loss and latency during real calls.
 4. **Internet relay** so Trrn works away from home: WireGuard/Tailscale-style tunnel, or a small relay server with TURN-like forwarding. Must keep latency low.
