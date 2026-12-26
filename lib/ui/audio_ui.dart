@@ -14,11 +14,13 @@ Future<String?> pickAudioMethod(BuildContext context, ClientService client) {
     client.board,
     client.audioRootGranted,
     client.audioRootTelephonyTx,
+    client.audioShizuku,
   );
   bool usable(AudioChoice c) => AudioChoice.usable(
     c.value,
     client.audioRoot,
     client.board,
+    client.audioShizuku,
   );
 
   if (useNativeGlass) {

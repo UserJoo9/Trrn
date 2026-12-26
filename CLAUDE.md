@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-Guidance for AI coding assistants (and humans) working on Trn. Read [README.md](README.md) first: it holds the architecture, ports, protocols, project status and the list of approaches already tried. This file only adds the working rules that are easy to miss.
+Guidance for AI coding assistants (and humans) working on Trrn. Read [README.md](README.md) first: it holds the architecture, ports, protocols, project status and the list of approaches already tried. This file only adds the working rules that are easy to miss.
 
-## What Trn is
+## What Trrn is
 
 One Flutter app with two roles:
 

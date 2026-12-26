@@ -122,6 +122,9 @@ class ClientService extends ChangeNotifier {
   bool audioRoot = false;
   bool audioRootGranted = false;
   bool audioRootTelephonyTx = false;
+
+  /// Shizuku on the SIM phone: ready, no_permission, not_running, not_installed or too_old.
+  String audioShizuku = 'not_installed';
   bool audioStreaming = false;
 
   /// Whether the SIM phone can put this phone's voice into the call.
@@ -588,6 +591,7 @@ class ClientService extends ChangeNotifier {
         audioRoot = msg['root'] == true;
         audioRootGranted = msg['rootGranted'] == true;
         audioRootTelephonyTx = msg['rootTelephonyTx'] == true;
+        audioShizuku = '${msg['shizuku'] ?? 'not_installed'}';
         audioStreaming = msg['streaming'] == true;
         audioUplink = msg['uplink'] == true;
         _voicePort = (msg['udp'] as num?)?.toInt() ?? TrrnProtocol.voicePort;

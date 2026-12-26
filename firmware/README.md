@@ -1,8 +1,8 @@
-# Trn bridge firmware (ESP32)
+# Trrn bridge firmware (ESP32)
 
 [العربية](#بالعربي) · Back to the [main README](../README.md)
 
-The bridge makes an **original ESP32** pair with the SIM phone as a **Bluetooth hands-free device (HFP)**, like a car kit. Android sends the call audio to it and takes its "microphone" as your voice. The board passes that audio to the Trn app on the SIM phone over a **USB OTG cable**, and the app relays it to your carried phone.
+The bridge makes an **original ESP32** pair with the SIM phone as a **Bluetooth hands-free device (HFP)**, like a car kit. Android sends the call audio to it and takes its "microphone" as your voice. The board passes that audio to the Trrn app on the SIM phone over a **USB OTG cable**, and the app relays it to your carried phone.
 
 Current version: **1.9.6** (`main/bridge.h`, `TRRN_FW_VERSION`). Build system: **ESP-IDF v5.4.2**.
 
@@ -16,7 +16,7 @@ Current version: **1.9.6** (`main/bridge.h`, `TRRN_FW_VERSION`). Build system: *
 
 ## Flashing (first time)
 
-1. Download `trrn-bridge-merged-vX.Y.Z.bin` (full 4 MB image) from the [latest release](https://github.com/UserJoo9/Trn/releases/latest) or from the CI artifacts.
+1. Download `trrn-bridge-merged-vX.Y.Z.bin` (full 4 MB image) from the [latest release](https://github.com/UserJoo9/Trrn/releases/latest) or from the CI artifacts.
 2. Connect the board to a computer by USB and run:
 
    ```bash
@@ -47,7 +47,7 @@ When you ship a new version: bump `TRRN_FW_VERSION`, copy `build/trrn-bridge.bin
 
 1. On the SIM phone, pair Bluetooth with **Trrn Bridge** and allow calls/contacts.
 2. Plug the board into the SIM phone with the OTG cable (the phone powers it).
-3. In Trn on the SIM phone, choose **ESP mode**. The board setup screen shows Bluetooth/Wi-Fi state, firmware version, heap and reset reason, and can update the firmware or give the board Wi-Fi details (for OTA only).
+3. In Trrn on the SIM phone, choose **ESP mode**. The board setup screen shows Bluetooth/Wi-Fi state, firmware version, heap and reset reason, and can update the firmware or give the board Wi-Fi details (for OTA only).
 
 > **Fallback Wi-Fi:** if the board has no working Wi-Fi settings it tries a network called `Trrn` with password `trrn12345` (compile-time defaults in `main/Kconfig.projbuild`). This password is public. Change it in `menuconfig` for your builds.
 
@@ -100,7 +100,7 @@ python3 tools/bridge_test.py <board-ip>
 
 البوردة دي **ESP32 أصلية** (WROOM-32 أو WROVER) بتتوصل بتليفون الخط كأنها سماعة عربية بلوتوث (HFP)، وبتنقل صوت المكالمة للتطبيق على تليفون الخط عن طريق **كابل OTG**. الإصدار الحالي **1.9.6**.
 
-**التفليش أول مرة:** نزّل `trrn-bridge-merged-vX.Y.Z.bin` من [آخر Release](https://github.com/UserJoo9/Trn/releases/latest)، ووصّل البوردة بالكمبيوتر وشغّل:
+**التفليش أول مرة:** نزّل `trrn-bridge-merged-vX.Y.Z.bin` من [آخر Release](https://github.com/UserJoo9/Trrn/releases/latest)، ووصّل البوردة بالكمبيوتر وشغّل:
 
 ```bash
 pip install esptool

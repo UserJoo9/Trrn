@@ -651,6 +651,7 @@ class _AudioMethodCard extends StatelessWidget {
                   choice.value,
                   host.rootAvailable,
                   host.boardState,
+                  host.shizukuState,
                 );
                 return ListTile(
                   contentPadding: const EdgeInsetsDirectional.only(
@@ -676,6 +677,7 @@ class _AudioMethodCard extends StatelessWidget {
                       host.boardState,
                       host.rootGranted,
                       host.rootTelephonyTx,
+                      host.shizukuState,
                     ),
                   ),
                   trailing: Row(
@@ -693,18 +695,6 @@ class _AudioMethodCard extends StatelessWidget {
                   onTap: usable
                       ? () => host.setAudioMethod(choice.value)
                       : null,
-                  // UPLINKTEST (hidden): long-press picks the Shizuku helper.
-                  onLongPress: () async {
-                    await host.setAudioMethod('shizuku');
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'UPLINKTEST: Shizuku (${host.shizukuState})',
-                        ),
-                      ),
-                    );
-                  },
                 );
               },
             ),
@@ -727,6 +717,27 @@ class _AudioMethodCard extends StatelessWidget {
                       : host.rootGranted
                       ? 'إعادة فحص الروت والصوت'
                       : 'تجهيز واختبار الروت',
+                ),
+              ),
+            ),
+          ],
+          if (host.audioMethod == 'shizuku' &&
+              host.shizukuState != 'ready') ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: FilledButton.tonalIcon(
+                onPressed: () async {
+                  if (host.shizukuState == 'no_permission') {
+                    await host.requestShizuku();
+                  }
+                  await host.refreshAudioStatus();
+                },
+                icon: const Icon(Icons.shield_outlined),
+                label: Text(
+                  host.shizukuState == 'no_permission'
+                      ? 'اسمح لـ Trrn في Shizuku'
+                      : 'إعادة فحص Shizuku',
                 ),
               ),
             ),
